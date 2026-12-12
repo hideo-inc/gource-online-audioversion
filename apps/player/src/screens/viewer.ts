@@ -78,6 +78,8 @@ export interface ViewerOptions {
   recordParams?: RecordUrlParams;
   /** Whether "Copy link" is offered (unset: yes). */
   shareable?: boolean;
+  /** The link "Copy link" gives (absent: the page's own address). */
+  shareLink?(): string;
   /** The recording's first source identity (gource-player/record/source). */
   recordSource: RecordSource;
   /** The placeholder engine runs (`?mock=1`): the recording uses its mock encoder. */
@@ -871,12 +873,13 @@ export class ViewerScreen {
   }
 
   private async copyLink(btn: HTMLElement): Promise<void> {
+    const link = this.opts.shareLink?.() ?? window.location.href;
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(link);
       btn.classList.add('is-done');
       window.setTimeout(() => btn.classList.remove('is-done'), 1200);
     } catch {
-      window.prompt('Copy this link', window.location.href);
+      window.prompt('Copy this link', link);
     }
   }
 }

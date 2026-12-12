@@ -12,7 +12,7 @@
 
 use gource_core::events::EventLog;
 use gource_core::settings::Settings;
-use gource_core::sim::Simulation;
+use gource_core::sim::{RecordPreparation, Simulation};
 use gource_core::view::SceneView;
 
 use crate::engine::Clock;
@@ -35,6 +35,7 @@ pub struct RecordPlanner<C: Clock> {
     ticks: u64,
     saw_entities: bool,
     done: bool,
+    preparation: RecordPreparation,
 }
 
 impl<C: Clock> RecordPlanner<C> {
@@ -54,8 +55,11 @@ impl<C: Clock> RecordPlanner<C> {
                 "The selected range has no commits.",
             ));
         }
+        let sim = setup.new_simulation(&log);
+        let preparation = RecordPreparation::new(&sim, &log);
         Ok(RecordPlanner {
-            sim: setup.new_simulation(),
+            sim,
+            preparation,
             view: SceneView::default(),
             stop: StopState::new(setup.stop),
             setup,
@@ -72,9 +76,14 @@ impl<C: Clock> RecordPlanner<C> {
         &self.setup
     }
 
-    /// Run for about `budget_ms` (at most one tick more); returns the ticks
-    /// run in this slice, 0 once done.
+    /// Run for about `budget_ms`; returns work units (preparation or video
+    /// ticks), 0 once done. Preparation never enters the result's tick count.
     pub fn run_for(&mut self, budget_ms: f64) -> u32 {
+        let budget_ms = if budget_ms.is_finite() {
+            budget_ms.max(0.0)
+        } else {
+            8.0
+        };
         if self.done {
             return 0;
         }
@@ -82,8 +91,35 @@ impl<C: Clock> RecordPlanner<C> {
         let started = self.clock.now_ms();
         let mut ran = 0u32;
         loop {
+            if !self.preparation.done() {
+                self.preparation.step(&mut self.sim, &self.log);
+                ran = ran.saturating_add(1);
+                if self.clock.now_ms() - started >= budget_ms {
+                    return ran;
+                }
+                continue;
+            }
+            let held = self.setup.title_hold_frames;
+            if self.frame_ticks_left == 0 && self.stop.frames() < held {
+                // A frame of the title card's hold: no tick, as the recorder.
+                let n = self.stop.frames();
+                let flags = self.stop.after_frame(
+                    self.sim.finished(&self.log),
+                    self.sim.app_finished(),
+                    plan.is_keyframe(n),
+                );
+                ran = ran.saturating_add(1);
+                if flags & LAST != 0 {
+                    self.done = true;
+                    return ran;
+                }
+                if self.clock.now_ms() - started >= budget_ms {
+                    return ran;
+                }
+                continue;
+            }
             if self.frame_ticks_left == 0 {
-                self.frame_ticks_left = plan.ticks_to_step(self.stop.frames());
+                self.frame_ticks_left = plan.ticks_to_step(self.stop.frames() - held);
             }
             self.sim.update(&self.log, plan.fixed_dt);
             self.sim.extract_view(&self.log, &mut self.view);

@@ -160,13 +160,19 @@ impl Filters {
     /// at least one file survives the file filters.
     pub(crate) fn commit_is_valid(&mut self, log: &EventLog, index: usize) -> bool {
         let commit = log.commit(index);
-        if !self.ai_passes(log, commit.attrs) || !self.user_passes(log, commit.user) {
+        if !self.commit_header_passes(log, index) {
             return false;
         }
         if self.files.is_empty() {
             return !commit.changes.is_empty();
         }
         commit.changes.iter().any(|c| self.file_passes(log, c.path))
+    }
+
+    /// The constant-size part of validation, before a sliced file scan.
+    pub(crate) fn commit_header_passes(&mut self, log: &EventLog, index: usize) -> bool {
+        let commit = log.commit(index);
+        self.ai_passes(log, commit.attrs) && self.user_passes(log, commit.user)
     }
 }
 

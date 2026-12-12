@@ -7,12 +7,14 @@
 | `data/avatars/` and `data/avatars.png` (avatar parts, accessories and hair colours, and the atlas generated from them) | GPL-3.0-or-later, made for this project; see `data/avatars/CREDITS.md` |
 | The Rust port (`crates/`), the player (`apps/player`), the component (`packages/viewer`), the CLI (`apps/cli`) | GPL-3.0-or-later. A derivative work of Gource |
 | `packages/protocol` (and `packages/protocol/vectors/`) | MIT |
+| `skills/` (the agent skill: instructions, no code) | MIT |
 
 This is a modified version of Gource: it adds the Rust port, the player, the component and the CLI above, changed from
 upstream in 2026. Upstream's C++ stays here, unchanged from upstream commit `70db547`, as the reference for its
 behaviour. `crates/README.md` maps each ported file to the C++ it follows.
 
-The full GPL text is in `COPYING`; the MIT text in `packages/protocol/LICENSE`. Every source
+The full GPL text is in `COPYING`; the MIT text in `packages/protocol/LICENSE` and
+`skills/gource-online/LICENSE`. Every source
 file names its licence in an SPDX line.
 
 **Third-party code in the builds.** The wasm engine and the `gource-rs` binaries contain Rust

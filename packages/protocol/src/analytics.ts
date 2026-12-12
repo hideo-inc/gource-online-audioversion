@@ -20,7 +20,8 @@ export const ANALYTICS_EVENTS = {
   playback_started: { ...COMMON, first_frame_ms: 'number', fps_p50_5s: 'number' },
   playback_ended: { ...COMMON, watched_s: 'number' },
   recording_started: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number' },
-  recording_finished: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number' },
+  // `branding`: whether the video carries the gource.online mark and end card (on by default, free to turn off).
+  recording_finished: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number', branding: 'boolean' },
   recording_failed: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number', reason: 'string' },
   feature_requested: { ...COMMON, feature: 'string' },
   client_error: { ...COMMON, kind: 'string', message: 'string' },

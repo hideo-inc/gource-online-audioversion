@@ -26,11 +26,12 @@ use gource_core::events::EventLog;
 use gource_core::settings::Settings;
 use gource_core::sim::Simulation;
 
+use crate::record::brand::{self, CardTiming, HistoryFacts};
 use crate::record::encoder::{
     EncoderCandidate, LadderRequest, Level, Profile, bitrate_bps, codec_string, ladder,
     match_window, select_level, size_problem_at,
 };
-use crate::record::estimate::{Estimate, estimate, seconds_per_day_for};
+use crate::record::estimate::{Estimate, commit_range, estimate, seconds_per_day_for};
 use crate::record::json::{self, Value, number, object, string};
 use crate::record::options::{LayoutChoice, MAX_MACROBLOCKS, MAX_SIDE, MIN_SIDE, RecordOptions};
 use crate::record::stop::StopRules;
@@ -120,6 +121,11 @@ pub struct RecordSetup {
     pub ladder: Vec<EncoderCandidate>,
     pub estimate: Estimate,
     pub stop: StopRules,
+    /// What the cards can say about the recorded range (`None` with
+    /// `record-history=partial` or no plausible date).
+    pub facts: Option<HistoryFacts>,
+    /// Frames at the start that hold the simulation under the title card.
+    pub title_hold_frames: u64,
     pub warnings: Vec<&'static str>,
 }
 
@@ -208,12 +214,30 @@ impl RecordSetup {
             bitrate_override_mbps: opts.bitrate_mbps,
             hardware: opts.hardware,
         });
-        let estimate = estimate(log, &sim_settings, fps, opts.tail_seconds, opts.max_seconds);
         let stop = StopRules::new(
             &plan,
             opts.tail_seconds,
             opts.max_seconds,
             sim_settings.loop_playback,
+        );
+        let facts = if opts.partial_history {
+            None
+        } else {
+            brand::history_facts(log, commit_range(log, &sim_settings))
+        };
+        let title_hold_frames =
+            if brand::shows_title(opts.title_card, &opts.card_name, facts.as_ref()) {
+                CardTiming::new(&stop, &plan, 0.0, None).title_hold_frames()
+            } else {
+                0
+            };
+        let estimate = estimate(
+            log,
+            &sim_settings,
+            fps,
+            opts.tail_seconds,
+            opts.max_seconds,
+            title_hold_frames as f64 / f64::from(fps),
         );
 
         let mut warnings = Vec::new();
@@ -253,6 +277,8 @@ impl RecordSetup {
             ladder,
             estimate,
             stop,
+            facts,
+            title_hold_frames,
             warnings,
         })
     }
@@ -265,12 +291,14 @@ impl RecordSetup {
     /// ([`seconds_per_day_for`]).
     pub fn seconds_per_day_for(&self, log: &EventLog, seconds: f64) -> Option<f64> {
         let tail = self.options().tail_seconds;
-        seconds_per_day_for(log, &self.sim_settings, self.plan.fps, tail, seconds)
+        let lead = self.title_hold_frames as f64 / f64::from(self.plan.fps);
+        seconds_per_day_for(log, &self.sim_settings, self.plan.fps, tail, lead, seconds)
     }
 
-    /// A fresh simulation of the run, sized for the output. The recorder and
-    /// the dry run both start from this, so they run the same ticks.
-    pub fn new_simulation(&self) -> Simulation {
+    /// A fresh simulation sized for the output. Current-position runs still
+    /// need `RecordPreparation` before any video tick; creation never scans
+    /// or lays out the prefix synchronously.
+    pub fn new_simulation(&self, _log: &EventLog) -> Simulation {
         let mut sim = Simulation::new(self.sim_settings.clone());
         sim.set_viewport(self.width, self.height, self.ui_scale);
         sim

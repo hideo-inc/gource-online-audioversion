@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { parseWasmError } from '../../src/errors';
-import { RECORD_OPTION_DEFS, fileStem, parseRecordParams, sanitiseStem } from '../../src/record/options';
+import { RECORD_OPTION_DEFS, REMEMBERED, fileStem, onOff, parseRecordParams, repoCardName, sanitiseStem } from '../../src/record/options';
 import { MemorySink, decodePatches, sinkError } from '../../src/record/sink';
 
 const WASM_JS = fileURLToPath(new URL('../../../../packages/viewer/src/wasm/gource_web.js', import.meta.url));
@@ -29,6 +29,40 @@ test('record URL parameters: record=1 and record-* only', () => {
   expect(p.open).toBe(true);
   expect(p.options).toEqual({ 'record-framerate': '30', 'record-viewport': '' });
   expect(parseRecordParams('?record=0').open).toBe(false);
+});
+
+test('branding is a plain option: on by default, off by URL, remembered', () => {
+  const def = (name: string) => RECORD_OPTION_DEFS.find((d) => d.name === name);
+  expect(def('record-branding')).toMatchObject({ default: 'on', choices: ['on', 'off'] });
+  expect(def('record-title-card')).toMatchObject({ default: 'on', choices: ['on', 'off'] });
+  expect(def('record-history')).toMatchObject({ default: 'complete', choices: ['complete', 'partial'] });
+  expect(parseRecordParams('?record=1&record-branding=off&record-title-card=off').options).toEqual({ 'record-branding': 'off', 'record-title-card': 'off' });
+  expect(REMEMBERED).toContain('record-branding');
+  expect(REMEMBERED).toContain('record-title-card');
+});
+
+test('on/off values: off, false, 0 and no are off; anything else is no value', () => {
+  for (const v of ['on', 'ON', 'true', '1', 'yes']) expect(onOff(v)).toBe(true);
+  for (const v of ['off', 'Off', 'false', '0', 'no', ' off ']) expect(onOff(v)).toBe(false);
+  for (const v of ['', 'maybe', '2', 'offf']) expect(onOff(v)).toBe(null);
+});
+
+test('the cards name a public repository only', () => {
+  expect(repoCardName('owner/repo', true)).toBe('owner/repo');
+  expect(repoCardName('group/sub/project', true)).toBe('group/sub/project');
+  expect(repoCardName('owner/repo', false)).toBe('');
+  expect(repoCardName('my-project', true)).toBe('');
+  expect(repoCardName('a + b', true)).toBe('');
+  expect(repoCardName('Gource player', true)).toBe('');
+  expect(repoCardName(`o/${'x'.repeat(120)}`, true)).toBe('');
+});
+
+test('a download is an explicit one-dialog request, not a recorder setting', () => {
+  const request = 'record-length=30&record-download=1';
+  expect(parseRecordParams(`?record=1&${request}`).options).toEqual({ 'record-length': '30', 'record-download': '1' });
+  expect(parseRecordParams(`?${request}`).options).toEqual({});
+  expect(parseRecordParams('?record=1&record-download=true').options).toEqual({});
+  expect(parseRecordParams('?record=1&record-download=1&record-download=0').options).toEqual({});
 });
 
 test('REC-62 file names', () => {

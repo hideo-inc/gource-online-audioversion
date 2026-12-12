@@ -95,6 +95,16 @@ pub const RECORD_OPTION_DEFS: &[RecordOptionDef] = &[
     ),
     def("record-metadata", "embed", &["embed", "none"], None, &[]),
     def("record-name", "", &[], None, &[]),
+    def("record-branding", "on", &["on", "off"], None, &[]),
+    def("record-card-name", "", &[], None, &[]),
+    def("record-title-card", "on", &["on", "off"], None, &[]),
+    def(
+        "record-history",
+        "complete",
+        &["complete", "partial"],
+        None,
+        &[],
+    ),
 ];
 
 const fn def(
@@ -235,6 +245,18 @@ pub struct RecordOptions {
     pub embed_metadata: bool,
     /// File name stem; empty derives it from the source (REC-62).
     pub name: String,
+    /// `record-branding=on`: the `gource.online` mark and the end card. On
+    /// by default and free to turn off; never a paid feature.
+    pub branding: bool,
+    /// `record-card-name`: the repository's name on the cards; empty names
+    /// nothing (the title, `title`, is not used).
+    pub card_name: String,
+    /// `record-title-card=on`: one second naming the repository and its
+    /// span over the start.
+    pub title_card: bool,
+    /// `record-history=partial`: the page knows the log holds only part of
+    /// the history, so no card states its years or contributors.
+    pub partial_history: bool,
 }
 
 impl Default for RecordOptions {
@@ -252,6 +274,10 @@ impl Default for RecordOptions {
             max_seconds: 0.0,
             embed_metadata: true,
             name: String::new(),
+            branding: true,
+            card_name: String::new(),
+            title_card: true,
+            partial_history: false,
         }
     }
 }
@@ -317,6 +343,8 @@ const LAYOUTS: [(&str, LayoutChoice); 3] = [
     ("faststart", LayoutChoice::Faststart),
 ];
 const METADATA: [(&str, bool); 2] = [("embed", true), ("none", false)];
+const ON_OFF: [(&str, bool); 2] = [("on", true), ("off", false)];
+const HISTORY: [(&str, bool); 2] = [("complete", false), ("partial", true)];
 
 fn word<T: PartialEq>(table: &[(&'static str, T)], v: &T) -> String {
     table
@@ -362,6 +390,24 @@ pub fn parse_size(s: &str) -> Option<(u32, u32)> {
     }
     let (w, h) = (w.parse().ok()?, h.parse().ok()?);
     (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Longest `record-card-name`, in characters.
+pub const MAX_CARD_NAME_CHARS: usize = 100;
+
+/// `record-card-name`: trimmed, without control or bidi-override
+/// characters, at most [`MAX_CARD_NAME_CHARS`] characters.
+pub fn sanitise_card_name(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_CARD_NAME_CHARS)
+        .collect()
 }
 
 /// `record-name`: characters outside `[A-Za-z0-9._-]` become `-`, at most
@@ -503,6 +549,28 @@ impl RecordOptions {
                 };
             }
             "record-name" => self.name = sanitise_name(value),
+            "record-branding" => {
+                self.branding = if empty {
+                    defaults.branding
+                } else {
+                    ctx.choice(&ON_OFF)?
+                };
+            }
+            "record-card-name" => self.card_name = sanitise_card_name(value),
+            "record-title-card" => {
+                self.title_card = if empty {
+                    defaults.title_card
+                } else {
+                    ctx.choice(&ON_OFF)?
+                };
+            }
+            "record-history" => {
+                self.partial_history = if empty {
+                    defaults.partial_history
+                } else {
+                    ctx.choice(&HISTORY)?
+                };
+            }
             _ => return Err(RecordOptionError::UnknownOption(name.to_string())),
         }
         Ok(())
@@ -527,6 +595,10 @@ impl RecordOptions {
             "record-max-seconds" => fmt_f32(self.max_seconds),
             "record-metadata" => word(&METADATA, &self.embed_metadata),
             "record-name" => self.name.clone(),
+            "record-branding" => word(&ON_OFF, &self.branding),
+            "record-card-name" => self.card_name.clone(),
+            "record-title-card" => word(&ON_OFF, &self.title_card),
+            "record-history" => word(&HISTORY, &self.partial_history),
             _ => return None,
         })
     }
@@ -586,6 +658,19 @@ mod tests {
             ("record-metadata", "none", "none"),
             ("record-name", "owner/repo v2", "owner-repo-v2"),
             ("record-name", "ok_name.1", "ok_name.1"),
+            ("record-branding", "off", "off"),
+            ("record-branding", " on ", "on"),
+            ("record-branding", "", "on"),
+            ("record-title-card", "off", "off"),
+            ("record-card-name", " owner/repo ", "owner/repo"),
+            ("record-card-name", "a\u{202e}b\nc", "abc"),
+            (
+                "record-card-name",
+                "gitlab.com group/sub/project",
+                "gitlab.com group/sub/project",
+            ),
+            ("record-history", "partial", "partial"),
+            ("record-history", "", "complete"),
         ];
         for &(name, applied, reported) in cases {
             let mut o = RecordOptions::default();
@@ -604,6 +689,10 @@ mod tests {
             assert_eq!(t, d, "{name}");
         }
         assert_eq!(sanitise_name(&"x".repeat(200)).len(), MAX_NAME_CHARS);
+        assert_eq!(
+            sanitise_card_name(&"é".repeat(200)).chars().count(),
+            MAX_CARD_NAME_CHARS
+        );
     }
 
     #[test]
@@ -633,6 +722,10 @@ mod tests {
             ("record-max-seconds", "0.5"),
             ("record-max-seconds", "14401"),
             ("record-metadata", "all"),
+            ("record-branding", "false"),
+            ("record-branding", "paid"),
+            ("record-title-card", "1"),
+            ("record-history", "truncated"),
         ];
         for &(name, value) in cases {
             let mut o = RecordOptions::default();

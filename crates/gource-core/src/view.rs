@@ -433,6 +433,21 @@ pub struct HudView {
     pub pr_flow: Option<TextRange>,
     /// Immutable lifecycle, review and file coverage shown separately.
     pub pr_coverage: Vec<TextRange>,
+    /// A recording's branding and cards; never set in the live view.
+    pub brand: Option<BrandView>,
+}
+
+/// A recording's overlay (`record-branding`, `record-title-card`): text
+/// only, drawn above everything else in the HUD.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct BrandView {
+    /// The `gource.online` mark at the bottom right.
+    pub watermark: bool,
+    /// Opacity of the card over the scene (0: no card).
+    pub card_alpha: f32,
+    /// The card's lines, top to bottom: a heading, a detail line and a
+    /// footer, each left out when `None`.
+    pub card: [Option<TextRange>; 3],
 }
 
 /// Most rows of the agent key.
@@ -481,6 +496,7 @@ impl SceneView {
         self.hud.pr_key.clear();
         self.hud.pr_flow = None;
         self.hud.pr_coverage.clear();
+        self.hud.brand = None;
         self.text.clear();
     }
 

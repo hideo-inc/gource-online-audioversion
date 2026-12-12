@@ -3,9 +3,11 @@
 The standalone player (GPL-3.0-or-later), deployed as its own site (viewer.gource.online) and
 bundled by `npx gource-online`. It plays one Gource log, which it gets in one of three ways:
 
-- **By URL:** `#src=<log URL>&title=<text>&avatars=<avatar data URL>&o.<option>=<value>`. The player
+- **By URL:** `#src=<log URL>&title=<text>&avatars=<avatar data URL>&share=<page URL>&o.<option>=<value>`. The player
   fetches the log itself, with no credentials, no referrer and no redirects, and the optional avatar data
   the same way.
+  **Copy link** then gives the page `share` names (on one of `GOURCE_PLAYER_SOURCES`; any other is dropped) with the
+  view's options in its fragment, instead of the player's own long link.
 - **By postMessage:** from the page that opened it, or the page that embeds it in an iframe.
 - **From a local file:** opened or dropped on the page. The file is read on this computer.
 
@@ -91,10 +93,32 @@ The bar offers Slow, Normal and Fast (`SPEEDS` in `src/screens/viewer.ts`). Norm
 2 min, by its number of commits: the engine's `seconds-per-day=auto` (`crates/gource-core/src/pace.rs`), the player's
 default where Gource's is 10. Slow and Fast are Gource's time scale at 0.5 and 2 on top, so people and beams keep up
 with the dates. Any other speed (a link's `o.seconds-per-day` or `o.time-scale`, the settings panel's, the `+ - , .`
-keys') shows as a fourth choice, such as `10 s/day`. The record dialog asks for the length of the video instead: the same speed as on screen, 30, 60 or 90 seconds, a length
+keys') shows as a fourth choice, such as `10 s/day`. The record dialog asks for the length of the video instead: the same speed as on screen, 15, 30, 60 or 90 seconds, a length
 or a speed of one's own. The engine finds the speed for a length (`record_seconds_per_day`,
 `crates/gource-web/src/record/estimate.rs`). A saved preset keeps the length (`record-length`, no option of the
 engine's), and `seconds-per-day=auto` for that speed, so it suits any history.
+
+### Record a video from a link
+
+Add the recording query to the player address before its `#src=...` fragment. Keep the whole
+fragment. The [agent skill](../../skills/gource-online/SKILL.md) uses these defaults.
+
+```text
+?record=1&record-download=1&record-length=30&record-max-seconds=30&record-viewport=1280x720&record-framerate=30&record-tail-seconds=1&record-metadata=none
+```
+
+`record=1` opens the dialog after the log loads. Only then do these two dialog settings apply.
+
+- `record-length` fits the history to a target of 1 to 14400 seconds. A short history can
+  finish sooner. `record-max-seconds` separately limits the recording.
+- `record-download=1` selects **Use browser download** for this dialog. It uses the existing
+  1 GiB memory limit, ignores remembered values and leaves them unchanged. For larger videos
+  keep the default file picker in Chrome or Edge.
+
+The person or their browser agent checks the values and clicks **Record** and **Start recording**.
+Opening a link alone never starts encoding or downloading. An agent waits for the download,
+saves it before closing the browser and verifies the file. The player cannot see where the
+browser saved it. Neither dialog setting is passed to the engine or embedded in a recipe.
 
 ### The seek bar
 
@@ -157,3 +181,11 @@ The build serves the avatar art at `/avatars/` (`catalogue.json`, `base.png`, `p
 both side by side, from `#spec=…&name=…&view=…&background=…` or `avatar-preview` messages from an allowed sender. It
 answers each message with the applied spec and the dropped ids, and runs no handoff, no playback events and no
 timeout. It loads only the engine and the preview code, not the viewer screen.
+
+A recording carries the `gource.online` mark and an end card, and opens with a one-second title card, unless the
+record dialog's "gource.online mark and end card" and "Title card" are unticked (`record-branding=off`,
+`record-title-card=off`). Both are free to turn off and never paid. The cards name the repository only for a public
+log whose title is `owner/repo` (or what "Name on cards" says), and state no years or contributors when the host's
+handoff marks the log `partial` (`partial=1` in a link, `partial: true` in `begin`, only to a player that announced
+`partial-history`). With the title card on, Start first measures the video (the exact dry run) so the card can state
+its length; stopping that measurement records without the length on the card.

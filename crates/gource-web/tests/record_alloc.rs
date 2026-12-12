@@ -90,6 +90,10 @@ fn step_frame_does_not_allocate_after_warm_up() {
                 ("record-viewport", "1280x720"),
                 ("seconds-per-day", "20"),
                 ("key", "true"),
+                // The watermark is drawn on every frame.
+                ("record-branding", "on"),
+                ("record-title-card", "on"),
+                ("record-card-name", "owner/repo"),
             ],
         )
         .unwrap();

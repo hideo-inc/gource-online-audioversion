@@ -174,8 +174,14 @@ pub fn generated_log(commits: usize) -> EventLog {
     parse_log(text.as_bytes())
 }
 
+/// A request of `pairs`. The watermark and cards are off unless `pairs`
+/// turn them on: they draw text that names the video's length, so runs of
+/// different lengths would differ from the first frame. `branding.rs` tests
+/// them.
 pub fn request(pairs: &[(&str, &str)]) -> RecordRequest {
     let mut r = RecordRequest::default();
+    r.set("record-branding", "off").unwrap();
+    r.set("record-title-card", "off").unwrap();
     for (k, v) in pairs {
         r.set(k, v).unwrap();
     }
@@ -215,6 +221,7 @@ pub struct FrameInfo {
 /// Record until the last frame (at most `cap` frames).
 pub fn record(d: &mut Driver, cap: usize) -> Vec<FrameInfo> {
     d.begin_recording();
+    while !d.prepare_for(8.0) {}
     let mut out = Vec::new();
     for _ in 0..cap {
         let flags = d.step_frame().unwrap();

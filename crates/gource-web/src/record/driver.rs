@@ -12,6 +12,7 @@
 //! Lifecycle: created in the configuring state (the dialog may call
 //! [`RecordDriver::reconfigure`] and [`RecordDriver::preview_for`]), then
 //! [`RecordDriver::begin_recording`] restarts the run from the start and
+//! [`RecordDriver::prepare_for`] prepares the opening scene in slices, then
 //! [`RecordDriver::step_frame`] renders one output frame per call until it
 //! returns the [`LAST`] flag. After a preview, `begin_recording` gives the
 //! same frames as a fresh driver (REC-120).
@@ -19,10 +20,12 @@
 use std::fmt::Debug;
 
 use gource_core::settings::Settings;
+use gource_core::sim::RecordPreparation;
 use gource_core::view_hash::hash_view;
 use gource_render::Backend;
 
-use crate::engine::{Clock, Engine};
+use crate::engine::{Clock, Engine, Overlay};
+use crate::record::brand::{self, CardTiming, Cards};
 use crate::record::json::{Value, number, object, string};
 use crate::record::setup::{LiveView, RecordRequest, RecordSetup};
 use crate::record::source::LogSource;
@@ -74,6 +77,10 @@ pub struct RecordDriver<B: Backend, C: Clock> {
     /// Whether the last finished preview showed any user or file.
     preview_saw_entities: Option<bool>,
     saw_entities: bool,
+    preparation: RecordPreparation,
+    /// The watermark and cards (`record-branding`, `record-title-card`).
+    cards: Cards,
+    card_timing: CardTiming,
 }
 
 fn gl_error(e: impl Debug) -> RecordError {
@@ -105,8 +112,10 @@ where
         let log = source.clone_log();
         let setup = RecordSetup::resolve(&base, request, live, &log)?;
         check_not_empty(&setup)?;
-        let sim = setup.new_simulation();
+        let sim = setup.new_simulation(&log);
+        let preparation = RecordPreparation::new(&sim, &log);
         let engine = Engine::for_recording(backend, clock, log, sim);
+        let card_timing = CardTiming::new(&setup.stop, &setup.plan, least_tail_s(&setup), None);
         let mut driver = RecordDriver {
             stop: StopState::new(setup.stop),
             progress: new_progress(&setup),
@@ -119,7 +128,11 @@ where
             last_flags: 0,
             preview_saw_entities: None,
             saw_entities: false,
+            preparation,
+            cards: Cards::default(),
+            card_timing,
         };
+        driver.resolve_cards();
         driver.apply_output_size()?;
         Ok(driver)
     }
@@ -148,7 +161,9 @@ where
     pub fn reconfigure(&mut self, request: &RecordRequest) -> Result<(), RecordError> {
         let setup = RecordSetup::resolve(&self.base, request, self.live, self.engine.log())?;
         check_not_empty(&setup)?;
-        self.engine.replace_simulation(setup.new_simulation());
+        let sim = setup.new_simulation(self.engine.log());
+        self.preparation = RecordPreparation::new(&sim, self.engine.log());
+        self.engine.replace_simulation(sim);
         self.stop = StopState::new(setup.stop);
         self.progress = new_progress(&setup);
         self.setup = setup;
@@ -156,7 +171,66 @@ where
         self.exact_frames = None;
         self.last_flags = 0;
         self.preview_saw_entities = None;
+        self.resolve_cards();
         self.apply_output_size()
+    }
+
+    /// What the cards say and when they show, from the setup and the
+    /// video's length when it is known (the dry run's, or a loop's limit).
+    /// Previews show the watermark only.
+    fn resolve_cards(&mut self) {
+        let setup = &self.setup;
+        let opts = &setup.request.options;
+        let fps = f64::from(setup.plan.fps);
+        let limit =
+            (setup.stop.looping && setup.stop.max_frames > 0).then_some(setup.stop.max_frames);
+        let length_s = self
+            .exact_frames
+            .or(limit)
+            .map(|frames| frames as f64 / fps);
+        self.cards = brand::cards(
+            opts.branding,
+            opts.title_card,
+            &opts.card_name,
+            setup.facts.as_ref(),
+            length_s,
+        );
+        self.card_timing = CardTiming::new(
+            &setup.stop,
+            &setup.plan,
+            least_tail_s(setup),
+            self.exact_frames,
+        );
+        let cards = &self.cards;
+        let overlay =
+            (cards.watermark || cards.title.is_some() || cards.end.is_some()).then(|| {
+                // Room for the longest line, so the end card's first frame in
+                // the tail does not allocate.
+                let longest = cards
+                    .end
+                    .iter()
+                    .flatten()
+                    .chain(cards.title.iter())
+                    .map(String::len)
+                    .max()
+                    .unwrap_or(0);
+                let mut o = Overlay {
+                    watermark: cards.watermark,
+                    ..Overlay::default()
+                };
+                for line in &mut o.card {
+                    line.reserve(longest);
+                }
+                o
+            });
+        *self.engine.overlay_mut() = overlay;
+    }
+
+    /// Hide the cards (previews and drawing outside a recording).
+    fn hide_cards(&mut self) {
+        if let Some(o) = self.engine.overlay_mut() {
+            o.card_alpha = 0.0;
+        }
     }
 
     pub fn setup(&self) -> &RecordSetup {
@@ -175,6 +249,40 @@ where
         &mut self.engine
     }
 
+    fn reset_simulation(&mut self) {
+        let sim = self.setup.new_simulation(self.engine.log());
+        self.preparation = RecordPreparation::new(&sim, self.engine.log());
+        self.engine.replace_simulation(sim);
+    }
+
+    /// Prepare the opening scene within a wall-time budget, with no video
+    /// ticks/frames. The host can cancel between calls, or replace the
+    /// request to discard the unfinished preparation. Required after
+    /// `begin_recording` and before the first `step_frame`.
+    pub fn prepare_for(&mut self, budget_ms: f64) -> bool {
+        let started = self.engine.clock().now_ms();
+        self.prepare_until(started, budget_ms)
+    }
+
+    pub fn is_prepared(&self) -> bool {
+        self.preparation.done()
+    }
+
+    fn prepare_until(&mut self, started: f64, budget_ms: f64) -> bool {
+        let budget_ms = if budget_ms.is_finite() {
+            budget_ms.max(0.0)
+        } else {
+            8.0
+        };
+        while !self.preparation.done() {
+            self.engine.prepare_recording_unit(&mut self.preparation);
+            if self.engine.clock().now_ms() - started >= budget_ms {
+                return self.preparation.done();
+            }
+        }
+        true
+    }
+
     /// The plan JSON (with the exact frame count once a dry run gave it).
     pub fn plan_value(&self) -> Value {
         self.setup.plan_value(self.exact_frames)
@@ -185,6 +293,7 @@ where
     pub fn set_exact_frames(&mut self, frames: u64) {
         self.exact_frames = (frames > 0).then_some(frames);
         self.progress.set_exact_frames(frames);
+        self.resolve_cards();
     }
 
     /// Render the run `sim_seconds` of video after its start, without
@@ -193,6 +302,11 @@ where
     /// with the same `sim_seconds` continue the same preview. A preview
     /// cannot run while recording.
     pub fn preview_for(&mut self, sim_seconds: f64, budget_ms: f64) -> Result<bool, RecordError> {
+        let budget_ms = if budget_ms.is_finite() {
+            budget_ms.max(0.0)
+        } else {
+            8.0
+        };
         if self.mode == Mode::Recording {
             return Err(RecordError::new(
                 codes::BUSY,
@@ -204,18 +318,27 @@ where
         } else {
             0.0
         };
-        let target = (seconds * f64::from(self.setup.plan.tick_hz)).round() as u64;
+        // The frame at `seconds` shows the run that long after the title
+        // card's hold.
+        let held = self.setup.title_hold_frames as f64 / f64::from(self.setup.plan.fps);
+        let target =
+            ((seconds - held).max(0.0) * f64::from(self.setup.plan.tick_hz)).round() as u64;
+        let started = self.engine.clock().now_ms();
+        self.hide_cards();
         let mut done = match self.mode {
             Mode::Previewed { target: t } if t == target => return Ok(true),
             Mode::Previewing { target: t, done } if t == target => done,
             _ => {
-                self.engine.replace_simulation(self.setup.new_simulation());
+                self.reset_simulation();
                 self.saw_entities = false;
                 0
             }
         };
+        if !self.prepare_until(started, budget_ms) {
+            self.mode = Mode::Previewing { target, done };
+            return Ok(false);
+        }
         let dt = self.setup.plan.fixed_dt;
-        let started = self.engine.clock().now_ms();
         while done < target {
             self.engine.tick_without_drawing(dt);
             done += 1;
@@ -239,11 +362,12 @@ where
     /// simulation from the snapshot, frame and pts counters and the
     /// progress at zero. (The page also resets the glyph atlas.)
     pub fn begin_recording(&mut self) {
-        self.engine.replace_simulation(self.setup.new_simulation());
+        self.reset_simulation();
         self.stop = StopState::new(self.setup.stop);
         self.progress.reset();
         self.last_flags = 0;
         self.mode = Mode::Recording;
+        self.resolve_cards();
     }
 
     /// Run the ticks of the next output frame and draw it once. Returns the
@@ -256,9 +380,27 @@ where
                 "step_frame needs begin_recording first",
             ));
         }
+        if !self.preparation.done() {
+            return Err(RecordError::new(
+                codes::BUSY,
+                "prepare_for must finish before the first frame",
+            ));
+        }
         let plan = self.setup.plan;
         let n = self.stop.frames();
-        self.engine.step(plan.ticks_to_step(n)).map_err(gl_error)?;
+        let finished_at = self.stop.finished_at();
+        if let Some(o) = self.engine.overlay_mut() {
+            brand::overlay_at(&self.cards, &self.card_timing, n, finished_at, o);
+        }
+        // The title card's opaque frames hold the simulation; the run's
+        // ticks start after them.
+        let held = self.setup.title_hold_frames;
+        let ticks = if n < held {
+            0
+        } else {
+            plan.ticks_to_step(n - held)
+        };
+        self.engine.step(ticks).map_err(gl_error)?;
         let sim = self.engine.simulation();
         let finished = sim.finished(self.engine.log());
         let app_finished = sim.app_finished();
@@ -399,6 +541,13 @@ where
             ),
         ])
     }
+}
+
+fn least_tail_s(setup: &RecordSetup) -> f64 {
+    crate::record::estimate::tail_seconds_at_least(
+        setup.options().tail_seconds,
+        &setup.sim_settings,
+    )
 }
 
 fn check_not_empty(setup: &RecordSetup) -> Result<(), RecordError> {

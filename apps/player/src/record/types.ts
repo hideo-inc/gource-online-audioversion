@@ -32,9 +32,11 @@ export interface RecorderLike {
   set_exact_frames(frames: number): void;
   /** Sliced preview: true once the frame `sim_seconds` after the start is drawn. */
   preview_for(sim_seconds: number, ms: number): boolean;
-  /** Draws the current state again, for a still read in the same task. */
+  /** Draws the prepared current state again, for a still read in the same task. */
   redraw(): void;
   begin_recording(): void;
+  /** Budgeted opening-scene preparation after begin_recording; no output frames. */
+  prepare_for(ms: number): boolean;
   /** Ticks of the next frame, one draw; returns the FLAG_* bits. */
   step_frame(): number;
   frame_index(): number;
@@ -52,7 +54,7 @@ export interface RecorderLike {
 
 /** The exact dry run (REC-67). */
 export interface PlannerLike {
-  /** Runs about `ms` of work; returns the ticks run, 0 once done. */
+  /** Runs about `ms` of work (including preparation); returns work units, 0 once done. */
   run_for(ms: number): number;
   done(): boolean;
   progress(): number;
@@ -196,6 +198,8 @@ export interface RecordSource {
   head: string;
   /** F2: a private repository (or unknown). */
   private: boolean;
+  /** The host says the log holds only the most recent part of the history: no card states its years or contributors. */
+  partial?: boolean;
 }
 
 export function parsePlan(json: string): RecordPlan {

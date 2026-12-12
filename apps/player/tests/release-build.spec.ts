@@ -23,7 +23,8 @@ test('a release build has no test hooks or sample logs, ignores the test switche
   const { GOURCE_PLAYER_SENDERS: _s, GOURCE_PLAYER_SOURCES: _l, GOURCE_PLAYER_TEST_BUILD: _t, VITE_E2E_HOOKS: _h, ...env } = process.env;
   let server: Server | undefined;
   try {
-    execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', dir, '--emptyOutDir'], {
+    // These builds use separate temporary outputs and can run beside other spec fixtures.
+    execFileSync('pnpm', ['exec', 'vite', 'build', '--bypass-lock', '--outDir', dir, '--emptyOutDir'], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),
       env: { ...env, GOURCE_SOURCE_REF: 'v9.9.9-test', GOURCE_REPO_URL: 'https://example.org/acme/gource' },
       stdio: 'pipe',
@@ -48,7 +49,7 @@ test('a release build has no test hooks or sample logs, ignores the test switche
     // A build for the hosted site, as release.yml makes it: that site's picture, and no search results.
     const hosted = mkdtempSync(join(tmpdir(), 'gource-player-hosted-'));
     try {
-      execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', hosted, '--emptyOutDir'], {
+      execFileSync('pnpm', ['exec', 'vite', 'build', '--bypass-lock', '--outDir', hosted, '--emptyOutDir'], {
         cwd: fileURLToPath(new URL('../', import.meta.url)),
         env: { ...env, GOURCE_PLAYER_SENDERS: 'https://pages.example.org https://staging.gource.online https://gource.online', GOURCE_SOURCE_REF: 'v9.9.9-test' },
         stdio: 'pipe',

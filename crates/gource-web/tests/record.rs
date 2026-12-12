@@ -24,13 +24,361 @@ use gource_web::record::stop::{IN_TAIL, KEY, LAST, LIMIT};
 
 const CAP: usize = 200_000;
 
+/// P1 responsiveness regression: actual wall clocks, not ticks of TestClock.
+/// A cancelled partial prefix/layout can be discarded on every entry path.
+#[test]
+fn wide_preparation_is_budgeted_and_cancellable_without_video_ticks() {
+    use gource_web::engine::Clock;
+    use gource_web::record::driver::RecordDriver;
+    use std::time::Instant;
+    struct WallClock(Instant);
+    impl Clock for WallClock {
+        fn now_ms(&self) -> f64 {
+            self.0.elapsed().as_secs_f64() * 1000.0
+        }
+    }
+    let text: String = (0..1000)
+        .map(|i| format!("1704067200|Alice|A|/dir{i}/keep.rs\n"))
+        .collect();
+    let log = parse_log(
+        format!("{text}1704153600|Bob|M|/dir0/keep.rs\n1704240000|Bob|A|/next/new.rs\n").as_bytes(),
+    );
+    let position = log.fraction_at_index(1).to_string();
+    let req = request(&[("start-position", &position), ("record-max-seconds", "1")]);
+    let limit = if cfg!(debug_assertions) { 250.0 } else { 50.0 };
+    let measure = |started: Instant| {
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(ms < limit, "unsliced work took {ms} ms");
+        ms
+    };
+    let started = Instant::now();
+    let mut d = RecordDriver::create(
+        &log,
+        Settings::default(),
+        LIVE,
+        &req,
+        FakeBackend::default(),
+        WallClock(Instant::now()),
+    )
+    .unwrap();
+    let create = measure(started);
+    let started = Instant::now();
+    assert!(!d.preview_for(0.0, 8.0).unwrap());
+    let preview = measure(started);
+    assert_eq!(d.engine().status().ticks, 0);
+    let started = Instant::now();
+    d.reconfigure(&req).unwrap();
+    let reconfigure = measure(started);
+    let started = Instant::now();
+    d.begin_recording();
+    let begin = measure(started);
+    assert_eq!(d.step_frame().unwrap_err().code, codes::BUSY);
+    let started = Instant::now();
+    let mut planner = RecordPlanner::create(
+        &log,
+        Settings::default(),
+        LIVE,
+        &req,
+        WallClock(Instant::now()),
+    )
+    .unwrap();
+    let planner_create = measure(started);
+    for _ in 0..3 {
+        let t = Instant::now();
+        assert!(planner.run_for(8.0) > 0);
+        measure(t);
+    }
+    assert_eq!(planner.frames(), 0);
+    assert_eq!(
+        planner.result_value().get("ticks").unwrap().as_f64(),
+        Some(0.0)
+    );
+    drop(planner); // Cancel exact calculation during preparation.
+    let started = Instant::now();
+    let (mut slices, mut max_slice) = (0, 0.0f64);
+    loop {
+        let t = Instant::now();
+        let done = d.prepare_for(8.0);
+        max_slice = max_slice.max(measure(t));
+        slices += 1;
+        assert_eq!(d.frames(), 0);
+        assert_eq!(d.engine().status().ticks, 0);
+        if done {
+            break;
+        }
+        assert!(slices < 10000);
+    }
+    assert!(slices > 2, "wide preparation must yield multiple times");
+    assert_eq!(d.engine().status().files, 1000);
+    println!(
+        "wide1000 create_ms={create:.3} reconfigure_ms={reconfigure:.3} preview_8ms={preview:.3} begin_ms={begin:.3} planner_create_ms={planner_create:.3} prepare_total_ms={:.3} prepare_slices={slices} prepare_max_ms={max_slice:.3}",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    // Cancel a fresh recording before preparation completes, then change range.
+    d.begin_recording();
+    assert!(!d.prepare_for(1.0));
+    d.reconfigure(&request(&[("record-max-seconds", "1")]))
+        .unwrap();
+    d.begin_recording();
+    assert!(d.prepare_for(1.0));
+    d.step_frame().unwrap();
+    assert_eq!(d.frames(), 1);
+}
+
+#[test]
+fn historical_pr_context_wins_shared_file_limit_during_preparation() {
+    let log = parse_log(b"1704067200|Owner|A|/src/.pull-requests/#7 Context||ev=pr-opened;pr=7;pr-author=Owner;pr-created=1700000000;pr-state=open;pr-initial=1\n1704153600|Alice|A|/src/keep.rs\n1704240000|Bob|M|/src/keep.rs\n1704326400|Carol|A|/end.rs\n");
+    for max in ["1", "2", "3", "0"] {
+        let req = request(&[
+            ("start-position", "0.85"),
+            ("seconds-per-day", "1"),
+            ("max-files", max),
+            ("record-max-seconds", "1"),
+        ]);
+        let mut d = gource_web::record::driver::RecordDriver::create(
+            &log,
+            Settings::default(),
+            LIVE,
+            &req,
+            FakeBackend::default(),
+            TestClock::default(),
+        )
+        .unwrap();
+        let mut reference = d.setup().new_simulation(&log);
+        reference.reconstruct_start_position(&log);
+        while reference.settle() {}
+        let cursor = reference.commit_cursor();
+        d.begin_recording();
+        assert!(!d.prepare_for(0.0), "preparation must remain incremental");
+        while !d.prepare_for(1.0) {}
+        assert_eq!(d.frames(), 0);
+        assert_eq!(d.engine().status().ticks, 0);
+        assert_eq!(d.engine().simulation().commit_cursor(), cursor);
+        let mut expected = SceneView::default();
+        for frame in 0..5 {
+            reference.update(&log, d.setup().plan.fixed_dt);
+            reference.extract_view(&log, &mut expected);
+            d.step_frame().unwrap();
+            let observed = d.engine().scene_view();
+            if frame == 0 {
+                println!(
+                    "max-files={max}: reference discs={}, incremental discs={}, reference hash={}, incremental hash={}",
+                    expected.files.len(),
+                    observed.files.len(),
+                    hash_view(&expected),
+                    d.frame_hash()
+                );
+                assert!(
+                    expected
+                        .labels
+                        .iter()
+                        .any(|label| expected.str(label.text).starts_with("P #7 "))
+                );
+                assert!(
+                    observed
+                        .labels
+                        .iter()
+                        .any(|label| observed.str(label.text).starts_with("P #7 ")),
+                    "historical PR label must retain its shared-budget slot"
+                );
+                assert_eq!(
+                    observed.files.len(),
+                    if max == "1" { 3 } else { 4 },
+                    "PR context takes the one shared slot; code is included when both fit"
+                );
+            }
+            assert_eq!(
+                d.frame_hash(),
+                hash_view(&expected),
+                "max-files={max}, frame={frame}"
+            );
+        }
+        let fresh = record(&mut d, CAP);
+        assert_eq!(
+            fresh.len(),
+            60,
+            "preparation does not consume the duration limit"
+        );
+        d.reconfigure(&req).unwrap();
+        while !d.preview_for(0.0, 1.0).unwrap() {}
+        assert_eq!(record(&mut d, CAP), fresh);
+        let mut planner =
+            RecordPlanner::create(&log, Settings::default(), LIVE, &req, TestClock::default())
+                .unwrap();
+        while planner.run_for(1.0) > 0 {}
+        assert_eq!(planner.frames() as usize, fresh.len());
+    }
+}
+
+#[test]
+fn sliced_preparation_preserves_equal_timestamp_boundaries_pr_context_and_loop_caps() {
+    let logs = [
+        parse_log(b"1704067200|Alice|A|/keep.rs\n1704067200|Alice|A|/gone.rs\n1704067200|Alice|D|/gone.rs\n1704067200|Bob|A|/new.rs\n1704153600|Carol|D|/keep.rs\n"),
+        parse_log(b"1704067200|Alice|A|/keep.rs\n1704067200|Owner|A|/src/.pull-requests/#7 Context||ev=pr-opened;pr=7;pr-author=Owner;pr-created=1700000000;pr-state=open;pr-initial=1\n1704067200|Bob|A|/new.rs\n1704153600|Carol|D|/keep.rs\n"),
+    ];
+    for log in logs {
+        for cursor in 1..log.commit_count() {
+            let position = log.fraction_at_index(cursor).to_string();
+            let pairs = [
+                ("start-position", position.as_str()),
+                ("seconds-per-day", "1"),
+                ("record-max-seconds", "1"),
+            ];
+            let mut d = driver(&log, &pairs).unwrap();
+            let mut reference = d.setup().new_simulation(&log);
+            reference.reconstruct_start_position(&log);
+            while reference.settle() {}
+            d.begin_recording();
+            while !d.prepare_for(1.0) {}
+            assert_eq!(
+                d.engine().simulation().commit_cursor(),
+                reference.commit_cursor()
+            );
+            assert_eq!(
+                d.engine().simulation().pr_nodes().len(),
+                reference.pr_nodes().len()
+            );
+            let mut view = SceneView::default();
+            for _ in 0..3 {
+                reference.update(&log, d.setup().plan.fixed_dt);
+                reference.extract_view(&log, &mut view);
+                d.step_frame().unwrap();
+                assert_eq!(d.frame_hash(), hash_view(&view));
+            }
+            let mut req = request(&pairs);
+            req.set("loop", "true").unwrap();
+            req.set("record-framerate", "30").unwrap();
+            d.reconfigure(&req).unwrap();
+            assert_eq!(record(&mut d, CAP).len(), 30);
+            let mut planner =
+                RecordPlanner::create(&log, Settings::default(), LIVE, &req, TestClock::default())
+                    .unwrap();
+            while planner.run_for(8.0) > 0 {}
+            assert_eq!(planner.frames(), d.frames());
+        }
+    }
+}
+
+#[test]
+fn sliced_prefix_matches_synchronous_seek_on_fixture_histories() {
+    for (name, log) in fixtures().into_iter().filter(|(_, l)| l.commit_count() > 1) {
+        for fraction in ["0.2", "0.6"] {
+            for extra in [
+                &[][..],
+                &[("max-files", "2")],
+                &[("file-idle-time", "2")],
+                &[("file-show-filter", "src/")],
+            ] {
+                let mut pairs = vec![("start-position", fraction), ("record-max-seconds", "1")];
+                pairs.extend_from_slice(extra);
+                let mut d = match driver(&log, &pairs) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        assert_eq!(e.code, codes::EMPTY_RUN);
+                        continue;
+                    }
+                };
+                let mut reference = d.setup().new_simulation(&log);
+                reference.reconstruct_start_position(&log);
+                while reference.settle() {}
+                d.begin_recording();
+                while !d.prepare_for(8.0) {}
+                let mut view = SceneView::default();
+                for _ in 0..3 {
+                    reference.update(&log, d.setup().plan.fixed_dt);
+                    reference.extract_view(&log, &mut view);
+                    d.step_frame().unwrap();
+                    assert_eq!(d.frame_hash(), hash_view(&view), "{name} {pairs:?}");
+                }
+            }
+        }
+    }
+}
+
+/// #199: a ranged export starts with the reconstructed tree, without
+/// spending output frames (or the duration limit) replaying its prefix.
+#[test]
+fn current_position_opens_with_history_and_keeps_subsequent_changes() {
+    let log = parse_log(include_bytes!(
+        "../../../apps/player/tests/samples/recording-current-scene.log"
+    ));
+    let mut live = Engine::for_recording(
+        FakeBackend::default(),
+        TestClock::default(),
+        log.clone(),
+        Simulation::new(Settings::default()),
+    );
+    live.resize(1280.0, 720.0, 1.0).unwrap();
+    live.seek(0.45);
+    live.step(0).unwrap();
+    assert_eq!(live.simulation().commit_cursor(), 4);
+    assert_eq!(live.scene_view().files.len(), 3);
+    let position = live.status().log_fraction.to_string();
+    let pairs = [
+        ("start-position", position.as_str()),
+        ("seconds-per-day", "1"),
+        ("disable-auto-skip", "true"),
+        ("file-idle-time", "0"),
+        ("record-framerate", "30"),
+        ("record-viewport", "1080x1920"),
+        ("record-tail-seconds", "5"),
+    ];
+    let mut d = driver(&log, &pairs).unwrap();
+    d.begin_recording();
+    assert_eq!(d.frames(), 0);
+    while !d.prepare_for(8.0) {}
+    d.step_frame().unwrap();
+    assert_eq!(d.pts_us(), 0);
+    assert_eq!(d.engine().status().ticks, 1);
+    assert_eq!(d.setup().estimate.range.start, 4);
+    assert_eq!(d.engine().scene_view().files.len(), 3);
+    assert!(d.engine().scene_view().dirs.len() > 1);
+    assert!(d.engine().scene_view().files.iter().all(|f| f.alpha > 0.99));
+    let start = log.commit(4).timestamp;
+    assert!((start..=start + 1441).contains(&d.engine().status().time));
+    assert_eq!(d.engine().device_size(), [1080, 1920]);
+    let mut counts = Vec::new();
+    while d.mode() == gource_web::record::driver::Mode::Recording {
+        d.step_frame().unwrap();
+        counts.push(d.engine().scene_view().files.len());
+        assert!(d.frames() < 1000);
+    }
+    assert!(counts.contains(&4), "the later addition must play");
+    assert_eq!(counts.last(), Some(&4), "later deletion and addition play");
+    let duration = d.frames() as f64 / 30.0;
+    assert!((7.9..8.2).contains(&duration), "{duration}");
+    assert!(d.setup().estimate.upper_s >= duration);
+
+    let mut planner = RecordPlanner::create(
+        &log,
+        Settings::default(),
+        LIVE,
+        &request(&pairs),
+        TestClock::default(),
+    )
+    .unwrap();
+    while planner.run_for(8.0) > 0 {}
+    assert_eq!(planner.frames(), d.frames());
+    let fresh = record(&mut driver(&log, &pairs).unwrap(), CAP);
+    assert_eq!(fresh.len() as u64, d.frames());
+    d.reconfigure(&request(&pairs)).unwrap();
+    while !d.preview_for(1.0, 8.0).unwrap() {}
+    assert_eq!(record(&mut d, CAP), fresh);
+
+    let mut capped = request(&pairs);
+    capped.set("record-max-seconds", "1").unwrap();
+    d.reconfigure(&capped).unwrap();
+    assert_eq!(record(&mut d, CAP).len(), 30);
+    assert_eq!(d.engine().status().ticks, 59);
+}
+
 #[test]
 fn rich_initial_seeds_are_context_not_recording_activity() {
     let seed = b"1704067200|Owner|A|/src/.pull-requests/#7 Context||ev=pr-opened;pr=7;pr-author=Owner;pr-created=1700000000;pr-state=open;pr-initial=1\n";
     let log = parse_log(seed);
     assert_eq!(log.commit_count(), 1);
     assert_eq!(log.pr_changes().len(), 1);
-    let seed_estimate = estimate(&log, &Settings::default(), 60, 5.0, 0.0);
+    let seed_estimate = estimate(&log, &Settings::default(), 60, 5.0, 0.0, 0.0);
     assert!(
         seed_estimate.empty(),
         "initial state must not invent activity"
@@ -55,7 +403,7 @@ fn rich_initial_seeds_are_context_not_recording_activity() {
     let mut active = seed.to_vec();
     active.extend_from_slice(b"1704067210|Author|A|/src/real.rs\n");
     let active = parse_log(&active);
-    assert!(!estimate(&active, &Settings::default(), 60, 5.0, 0.0).empty());
+    assert!(!estimate(&active, &Settings::default(), 60, 5.0, 0.0, 0.0).empty());
     assert!(driver(&active, &[]).is_ok());
 }
 
@@ -66,7 +414,7 @@ fn multiple_context_seeds_do_not_invent_span_tail_or_loop_duration() {
         loop_playback: true,
         ..Settings::default()
     };
-    let estimate = estimate(&log, &settings, 60, 5.0, 30.0);
+    let estimate = estimate(&log, &settings, 60, 5.0, 30.0, 0.0);
     assert!(estimate.empty());
     assert_eq!(
         estimate.span_days, 0.0,
@@ -926,7 +1274,7 @@ fn plan_json_shape() {
     );
 
     // the cheap estimate on its own
-    let e = estimate(&log, &d.setup().sim_settings, 60, 5.0, 0.0);
+    let e = estimate(&log, &d.setup().sim_settings, 60, 5.0, 0.0, 0.0);
     assert_eq!(e.range.len(), log.commit_count());
 }
 

@@ -303,6 +303,21 @@ fn hash_ai(h: &mut Fnv1a, view: &SceneView) {
         h.write(b"FNOT");
         h.str(view.str(note));
     }
+    // Only a recording's frames carry it, so live frame hashes are unchanged.
+    if let Some(brand) = &hud.brand {
+        h.write(b"BRND");
+        h.bool(brand.watermark);
+        h.f32(brand.card_alpha);
+        for line in brand.card {
+            match line {
+                Some(line) => {
+                    h.u8(1);
+                    h.str(view.str(line));
+                }
+                None => h.u8(0),
+            }
+        }
+    }
 }
 
 fn hash_pr(h: &mut Fnv1a, view: &SceneView) {

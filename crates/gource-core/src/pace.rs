@@ -87,24 +87,28 @@ pub struct Timeline {
 impl Timeline {
     /// `commits` are (index, time) of those that play, in that order.
     pub fn new(commits: Vec<(usize, i64)>, seconds_per_day: f64, auto_skip: f64) -> Self {
-        let longest_wait = longest_wait(auto_skip);
-        let mut plays: Vec<Play> = Vec::with_capacity(commits.len());
-        for (commit, time) in commits {
-            let at = plays.last().map_or(0.0, |last| {
-                // A commit dated before the one ahead of it plays at once.
-                let gap = time.saturating_sub(last.time).max(0) as f64 / DAY;
-                last.at + (gap * seconds_per_day).min(longest_wait)
-            });
-            plays.push(Play {
-                commit: commit as u32,
-                time,
-                at,
-            });
-        }
-        Timeline {
-            plays,
+        let mut line = Timeline {
+            plays: Vec::with_capacity(commits.len()),
             seconds_per_day,
+        };
+        for (commit, time) in commits {
+            line.push(commit, time, auto_skip);
         }
+        line
+    }
+
+    /// Append one play while building a timeline in budgeted slices.
+    pub(crate) fn push(&mut self, commit: usize, time: i64, auto_skip: f64) {
+        let at = self.plays.last().map_or(0.0, |last| {
+            // A commit dated before the one ahead of it plays at once.
+            let gap = time.saturating_sub(last.time).max(0) as f64 / DAY;
+            last.at + (gap * self.seconds_per_day).min(longest_wait(auto_skip))
+        });
+        self.plays.push(Play {
+            commit: commit as u32,
+            time,
+            at,
+        });
     }
 
     pub fn plays(&self) -> &[Play] {

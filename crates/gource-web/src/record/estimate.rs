@@ -113,6 +113,16 @@ pub fn tail_seconds(tail: f32, settings: &Settings) -> f64 {
     }
 }
 
+/// Seconds of video the tail lasts at least: `record-tail-seconds`, or for
+/// `-1` the inactivity timeout, before which no user leaves.
+pub fn tail_seconds_at_least(tail: f32, settings: &Settings) -> f64 {
+    if tail >= 0.0 {
+        f64::from(tail)
+    } else {
+        USER_INACTIVE_S / f64::from(settings.time_scale).clamp(1e-3, 1.0)
+    }
+}
+
 /// The estimate of a run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estimate {
@@ -204,9 +214,17 @@ fn last_commit_tick(
 }
 
 /// Estimate the run of `log` with `settings` (the recording's simulation
-/// settings) at `fps`, with `tail` (`record-tail-seconds`) and `max_s`
-/// (`record-max-seconds`, 0 = none; required with `loop`).
-pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s: f32) -> Estimate {
+/// settings) at `fps`, with `tail` (`record-tail-seconds`), `max_s`
+/// (`record-max-seconds`, 0 = none; required with `loop`) and `lead_s`, the
+/// seconds of video before the first tick (the title card's hold).
+pub fn estimate(
+    log: &EventLog,
+    settings: &Settings,
+    fps: u32,
+    tail: f32,
+    max_s: f32,
+    lead_s: f64,
+) -> Estimate {
     let range = commit_range(log, settings);
     let has_activity = (range.start..range.end).any(|i| {
         let record = &log.records()[i];
@@ -226,6 +244,11 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
     let skip_cap = (settings.auto_skip_seconds >= 0.0)
         .then(|| (f64::from(settings.auto_skip_seconds) + SETTLE_S) / time_scale);
 
+    let lead_s = if lead_s.is_finite() {
+        lead_s.max(0.0)
+    } else {
+        0.0
+    };
     let mut expected = Vec::with_capacity(range.len());
     let (mut span_s, mut about) = (0.0f64, 0.0f64);
     let mut prev: Option<i64> = None;
@@ -237,7 +260,7 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
             let video = gap * video_per_sim;
             about += skip_cap.map_or(video, |cap| video.min(cap));
         }
-        expected.push(about as f32);
+        expected.push((lead_s + about) as f32);
         prev = Some(ts);
     }
 
@@ -246,7 +269,7 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
     let context_only = !has_activity && !range.is_empty() && log.has_pr();
     if context_only {
         span_s = 0.0;
-        expected.fill(0.0);
+        expected.fill(lead_s as f32);
     }
     let tail_s = if context_only {
         0.0
@@ -259,9 +282,9 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
     // the frame holding that tick (frame n ends at tick n * k + 1), the
     // frames before it, the tail and a frame of margin
     let body_frames = (last_tick.saturating_sub(1)).div_ceil(u64::from(plan.ticks_per_frame)) + 1;
-    let mut upper_s = (body_frames + 1) as f64 * frame + tail_s;
+    let mut upper_s = lead_s + (body_frames + 1) as f64 * frame + tail_s;
     let mut about_s = if skip_cap.is_some() {
-        (about + frame + tail_s).min(upper_s)
+        (lead_s + about + frame + tail_s).min(upper_s)
     } else {
         upper_s
     };
@@ -293,13 +316,15 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
 }
 
 /// The seconds a day at which the run of `log` with `settings` lasts about
-/// `seconds` of video, `tail` (`record-tail-seconds`) included; the speed in
-/// `settings` does not matter. `None` for a run that has no length to set.
+/// `seconds` of video, `tail` (`record-tail-seconds`) and `lead_s` (the
+/// title card's hold) included; the speed in `settings` does not matter.
+/// `None` for a run that has no length to set.
 pub fn seconds_per_day_for(
     log: &EventLog,
     settings: &Settings,
     fps: u32,
     tail: f32,
+    lead_s: f64,
     seconds: f64,
 ) -> Option<f64> {
     let range = commit_range(log, settings);
@@ -312,7 +337,7 @@ pub fn seconds_per_day_for(
     if gaps.is_empty() || !seconds.is_finite() {
         return None;
     }
-    let body = seconds - tail_seconds(tail, settings) - 1.0 / f64::from(fps.max(1));
+    let body = seconds - tail_seconds(tail, settings) - lead_s - 1.0 / f64::from(fps.max(1));
     // in simulated seconds, which are what the speed and auto-skip count
     let target = body * f64::from(settings.time_scale).max(1e-6);
     let longest_wait = if settings.auto_skip_seconds >= 0.0 {
@@ -368,7 +393,7 @@ mod tests {
         let l = log(&[0, 10 * DAY, 5 * DAY, 20 * DAY]);
         // 10 + 5 + 15 days, 1 s per day, no auto-skip
         let s = settings(&[("seconds-per-day", "1"), ("disable-auto-skip", "true")]);
-        let e = estimate(&l, &s, 30, 5.0, 0.0);
+        let e = estimate(&l, &s, 30, 5.0, 0.0, 0.0);
         assert_eq!(e.span_days, 30.0);
         // the clock runs 10 days, rewinds to day 5 (one tick) and runs 15
         // more: 25 s, plus rounding, a frame of margin and the tail
@@ -388,7 +413,7 @@ mod tests {
             ("disable-auto-skip", "true"),
             ("time-scale", "2"),
         ]);
-        let e2 = estimate(&l, &s2, 30, 5.0, 0.0);
+        let e2 = estimate(&l, &s2, 30, 5.0, 0.0, 0.0);
         assert!(
             e2.upper_s >= 17.5 && e2.upper_s < 17.5 + 5.0 / 30.0,
             "{}",
@@ -400,7 +425,7 @@ mod tests {
     fn auto_skip_caps_each_gap_for_the_estimate() {
         let l = log(&[0, 100 * DAY, 100 * DAY + 3600]);
         let s = settings(&[("seconds-per-day", "1")]);
-        let e = estimate(&l, &s, 60, 0.0, 0.0);
+        let e = estimate(&l, &s, 60, 0.0, 0.0, 0.0);
         // 100 days capped at 3 + 5 s; one hour is 1/24 s
         assert!(
             (e.about_s - (8.0 + 1.0 / 24.0 + 1.0 / 60.0)).abs() < 1e-6,
@@ -427,24 +452,33 @@ mod tests {
             // the speed it had does not matter
             &[("seconds-per-day", "777")],
         ] {
-            for (tail, seconds) in [(5.0, 30.0), (0.0, 60.0), (-1.0, 90.0)] {
+            // a title card's hold (`lead`) is part of the length asked for
+            for (tail, lead, seconds) in [
+                (5.0, 0.0, 30.0),
+                (0.0, 0.0, 60.0),
+                (-1.0, 0.0, 90.0),
+                (5.0, 0.7, 15.0),
+            ] {
                 let mut s = settings(pairs);
-                let speed = seconds_per_day_for(&l, &s, 30, tail, seconds).unwrap();
+                let speed = seconds_per_day_for(&l, &s, 30, tail, lead, seconds).unwrap();
                 s.days_per_second = (1.0 / speed) as f32;
-                let about = estimate(&l, &s, 30, tail, 0.0).about_s;
+                let about = estimate(&l, &s, 30, tail, 0.0, lead).about_s;
                 assert!(
                     (about / seconds - 1.0).abs() < 0.02,
-                    "{pairs:?} {tail} {seconds}: {about}"
+                    "{pairs:?} {tail} {lead} {seconds}: {about}"
                 );
             }
         }
         let s = Settings::default();
         // as long as the history fills, and as short as the tail leaves
-        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 14_400.0).unwrap() > 1.0);
-        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 1.0).unwrap() > 0.0);
-        assert_eq!(seconds_per_day_for(&log(&[]), &s, 30, 5.0, 60.0), None);
-        assert_eq!(seconds_per_day_for(&log(&[5, 5]), &s, 30, 5.0, 60.0), None);
-        assert_eq!(seconds_per_day_for(&l, &s, 30, 5.0, f64::NAN), None);
+        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 0.0, 14_400.0).unwrap() > 1.0);
+        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 0.0, 1.0).unwrap() > 0.0);
+        assert_eq!(seconds_per_day_for(&log(&[]), &s, 30, 5.0, 0.0, 60.0), None);
+        assert_eq!(
+            seconds_per_day_for(&log(&[5, 5]), &s, 30, 5.0, 0.0, 60.0),
+            None
+        );
+        assert_eq!(seconds_per_day_for(&l, &s, 30, 5.0, 0.0, f64::NAN), None);
     }
 
     #[test]
@@ -452,7 +486,7 @@ mod tests {
         // 5,000 commits a minute apart, at a thousandth of a second a day
         let times: Vec<i64> = (0..5000).map(|i| i * 60).collect();
         let s = settings(&[("seconds-per-day", "0.001")]);
-        let e = estimate(&log(&times), &s, 60, 0.0, 0.0);
+        let e = estimate(&log(&times), &s, 60, 0.0, 0.0, 0.0);
         // 100 of them a tick
         assert!((0.8..0.9).contains(&e.upper_s), "{}", e.upper_s);
     }
@@ -468,15 +502,15 @@ mod tests {
         assert_eq!(commit_range(&l, &s), CommitRange { start: 1, end: 4 });
         s.start_timestamp = 6 * DAY;
         assert!(commit_range(&l, &s).is_empty());
-        assert!(estimate(&l, &s, 30, 5.0, 0.0).empty());
-        assert_eq!(estimate(&l, &s, 30, 5.0, 0.0).upper_s, 0.0);
+        assert!(estimate(&l, &s, 30, 5.0, 0.0, 0.0).empty());
+        assert_eq!(estimate(&l, &s, 30, 5.0, 0.0, 0.0).upper_s, 0.0);
         let s = settings(&[("start-position", "0.4")]);
         assert_eq!(commit_range(&l, &s).start, l.index_at_fraction(0.4));
         let s = settings(&[("stop-position", "0.5")]);
         let r = commit_range(&l, &s);
         assert_eq!(r.start, 0);
         assert!(r.end < 5 && r.end > 1, "{r:?}");
-        assert!(estimate(&log(&[]), &Settings::default(), 30, 5.0, 0.0).empty());
+        assert!(estimate(&log(&[]), &Settings::default(), 30, 5.0, 0.0, 0.0).empty());
     }
 
     #[test]
@@ -487,17 +521,17 @@ mod tests {
         let half = settings(&[("time-scale", "0.5")]);
         assert_eq!(tail_seconds(-1.0, &half), 36.0);
         assert_eq!(tail_seconds(7.0, &half), 7.0);
-        let e = estimate(&l, &s, 30, 5.0, 60.0);
+        let e = estimate(&l, &s, 30, 5.0, 60.0, 0.0);
         assert_eq!((e.upper_s, e.about_s, e.clipped), (60.0, 60.0, true));
         let mut looped = s.clone();
         looped.loop_playback = true;
-        let e = estimate(&l, &looped, 30, 5.0, 20.0);
+        let e = estimate(&l, &looped, 30, 5.0, 20.0, 0.0);
         assert_eq!((e.upper_s, e.about_s, e.clipped), (20.0, 20.0, true));
         let slow = settings(&[
             ("seconds-per-day", "1000000"),
             ("disable-auto-skip", "true"),
         ]);
-        let e = estimate(&log(&[0, 365 * DAY]), &slow, 30, 5.0, 0.0);
+        let e = estimate(&log(&[0, 365 * DAY]), &slow, 30, 5.0, 0.0, 0.0);
         assert_eq!(e.upper_s, f64::from(HARD_MAX_SECONDS));
     }
 }

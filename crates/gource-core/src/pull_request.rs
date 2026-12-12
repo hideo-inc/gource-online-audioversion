@@ -217,6 +217,19 @@ impl PrTable {
         }
     }
 
+    /// Fresh-table equivalent of `sync_code_paths`, one change per preparation unit.
+    pub(crate) fn prepare_code_path(&mut self, log: &EventLog, change: usize, path: StrId) {
+        if !matches!(log.pr_change(change), Some(PrPayload::Lifecycle(_)))
+            && !log.str(path).ends_with('/')
+        {
+            self.code_paths.insert(log.str(path).into());
+        }
+    }
+
+    pub(crate) fn finish_prepared_code_paths(&mut self, log: &EventLog) {
+        self.scanned_commits = log.commit_count();
+    }
+
     pub(crate) fn nodes(&self) -> impl ExactSizeIterator<Item = &PrNode> {
         self.nodes.values().map(|entry| &entry.node)
     }

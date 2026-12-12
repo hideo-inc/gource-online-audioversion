@@ -24,6 +24,10 @@ use crate::pace::Timeline;
 use crate::tree::FileId;
 use crate::user::UserId;
 
+#[path = "record_prepare.rs"]
+mod record_prepare;
+pub use record_prepare::RecordPreparation;
+
 /// Seconds a layout tick after a seek advances the directories: the longest
 /// tick Gource simulates (1/60 s at `time-scale` 4).
 const SETTLE_DT: f32 = 1.0 / 15.0;
@@ -63,6 +67,34 @@ struct Wanted {
 }
 
 impl Simulation {
+    /// Initialise a fresh run's `start-position` with the files that exist
+    /// there. Opt-in for recording: ordinary Gource start/loop semantics
+    /// stay unchanged. The position still maps to log bytes, not playback
+    /// time, and the next commit starts the output clock as usual.
+    ///
+    /// Uses the same filtered prefix reconstruction as [`Self::seek`],
+    /// without replaying actions or advancing runtime. Call [`Self::settle`]
+    /// before the first output tick to lay out the reconstructed tree.
+    pub fn reconstruct_start_position(&mut self, log: &EventLog) {
+        if self.initialised || self.settings.start_position <= 0.0 || !log.is_complete() {
+            return;
+        }
+        if !self.try_init(log) {
+            return;
+        }
+        let cursor = self.cursor;
+        let timeline = self.timeline(log);
+        let next = timeline
+            .plays()
+            .partition_point(|p| (p.commit as usize) < cursor);
+        let seconds = timeline
+            .plays()
+            .get(next)
+            .map_or(timeline.length(), |p| p.at);
+        let wanted = self.files_at(log, next, seconds);
+        self.show_files(log, &wanted);
+    }
+
     /// The commits a run plays and when. Kept until something it depends on
     /// changes; filters only change with a restart, which starts over.
     pub(super) fn timeline(&mut self, log: &EventLog) -> &Timeline {

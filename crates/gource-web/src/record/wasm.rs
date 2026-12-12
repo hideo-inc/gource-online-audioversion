@@ -114,6 +114,12 @@ impl GourceRecorder {
     /// Draw the current state again (no tick), so the page can read the
     /// canvas in the same task (a PNG still with `canvas.toBlob`).
     pub fn redraw(&mut self) -> Result<(), JsError> {
+        if !self.driver.is_prepared() {
+            return Err(js(RecordError::new(
+                codes::BUSY,
+                "prepare_for must finish before drawing the opening scene",
+            )));
+        }
         self.driver
             .engine_mut()
             .render()
@@ -127,10 +133,17 @@ impl GourceRecorder {
         self.driver.engine_mut().backend_mut().reset_glyphs();
     }
 
+    /// Prepare the reconstructed opening scene within `ms`, without ticks
+    /// or encoded frames. Yield to the browser between calls until true.
+    pub fn prepare_for(&mut self, ms: f64) -> bool {
+        self.driver.prepare_for(ms)
+    }
+
     /// Run the ticks of the next frame and draw it. Returns its flags:
     /// 1 LAST, 2 KEY, 4 IN_TAIL, 8 LIMIT, 16 HARD_CAP. Throws
     /// `record_not_started` before `begin_recording` or after the last
-    /// frame, `record_gl_failed` when the context was lost.
+    /// frame, `record_busy` until `prepare_for` finishes, `record_gl_failed`
+    /// when the context was lost.
     pub fn step_frame(&mut self) -> Result<u32, JsError> {
         let flags = self.driver.step_frame().map_err(js)?;
         if self.driver.engine().backend().is_context_lost() {

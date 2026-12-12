@@ -8,7 +8,7 @@
 // log it plays, and the avatar data its link names; only the page that opened
 // or embeds it hears how playback went (./events.ts).
 
-import { PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
+import { PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerShareUrl, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
 import { EngineMissingError, LogLoader, loadEngine, loadGourceFont, type GourceApp } from '@gource-online/viewer';
 import { isDefault } from '@gource-online/viewer/options';
 import { ViewerScreen } from './screens/viewer';
@@ -19,6 +19,7 @@ import { PlaybackEvents, senderEvents } from './events';
 import { configurePlayerHost } from './host';
 import type { PlayerConfig } from './headers';
 import type { PlaybackState } from './playback';
+import { downloadRequested } from './record/options';
 import { logSource } from './record/source';
 import { keepSettingsInMemory } from './saved-settings';
 import { linkStyle, type StyleChoice } from './style-presets';
@@ -172,12 +173,17 @@ function onThisComputer(log: PlayerLog): boolean {
   return url.origin === window.location.origin && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
 }
 
-/** This page without its fragment, nor the `?preset=` its first log started from: a link's options hold that view. */
+/** A playback link keeps the view. Its initial style and one-off MP4 request have already been read. */
 function page(): string {
   const { origin, pathname, search } = window.location;
   const params = new URLSearchParams(search);
-  if (!params.has('preset')) return `${origin}${pathname}${search}`;
+  const download = downloadRequested(params);
+  if (!params.has('preset') && !download) return `${origin}${pathname}${search}`;
   params.delete('preset');
+  if (download) {
+    // The recording dialog owns these now, including any suggested file name.
+    for (const key of [...params.keys()]) if (key === 'record' || key.startsWith('record-')) params.delete(key);
+  }
   const rest = params.toString();
   return `${origin}${pathname}${rest ? `?${rest}` : ''}`;
 }
@@ -200,6 +206,8 @@ function linkFor(log: PlayerLog, values: ReadonlyMap<string, string>): string | 
       ...(log.title === undefined ? {} : { title: log.title }),
       // The link keeps its avatar data, so whoever opens it sees the same avatars.
       ...(log.avatarData === undefined ? {} : { avatars: log.avatarData }),
+      ...(log.share === undefined ? {} : { share: log.share }),
+      ...(log.partial ? { partial: true } : {}),
       options: linkOptions(values),
     }, CONFIG.sources);
   } catch {
@@ -207,12 +215,15 @@ function linkFor(log: PlayerLog, values: ReadonlyMap<string, string>): string | 
   }
 }
 
-/** The link's length for the style hint, whether or not it fits. */
+/** The length of the link "Copy link" gives, for the style hint, whether or not it fits. */
 function linkLength(log: PlayerLog, values: ReadonlyMap<string, string>): number {
+  const options = Object.entries(linkOptions(values));
+  if (log.share !== undefined) return log.share.length + 1 + new URLSearchParams(options).toString().length;
   const params = new URLSearchParams({ src: log.source.kind === 'url' ? log.source.url : '' });
   if (log.title !== undefined) params.set('title', log.title);
   if (log.avatarData !== undefined) params.set('avatars', log.avatarData);
-  for (const [name, value] of Object.entries(linkOptions(values))) params.set(`o.${name}`, value);
+  if (log.partial) params.set('partial', '1');
+  for (const [name, value] of options) params.set(`o.${name}`, value);
   return page().length + 1 + params.toString().length;
 }
 
@@ -232,6 +243,9 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
 
   const byUrl = from === 'url';
   let tooLong = false;
+  /** The options of the last view that fitted a link. */
+  let sharedOptions: Record<string, string> = linkOptions(new Map(Object.entries(log.options)));
+  const { share } = log;
   const viewer = new ViewerScreen({
     display: name,
     host: from === 'file' ? 'local' : 'log',
@@ -242,9 +256,14 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     shareable: byUrl && !onThisComputer(log),
     backLabel: 'Open another log',
     // A log a page handed over may be private: its recording has no default title, is named `gource` and warns.
-    recordSource: log.source.kind === 'url' ? logSource('url', log.source.url) : { ...logSource('file', log.source.name), private: from === 'message' },
+    recordSource: {
+      ...(log.source.kind === 'url' ? logSource('url', log.source.url) : { ...logSource('file', log.source.name), private: from === 'message' }),
+      // A recording's cards state no years or contributors of part of a history.
+      ...(log.partial ? { partial: true } : {}),
+    },
     mock: MOCK,
     about: licenceNote(),
+    ...(byUrl && share !== undefined ? { shareLink: () => playerShareUrl(share, sharedOptions) } : {}),
     ...(byUrl ? { linkLength: (values: ReadonlyMap<string, string>) => linkLength(log, values) } : {}),
     onOptionsChanged: (values) => {
       if (linked !== log) return;
@@ -258,6 +277,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
       }
       tooLong = false;
       lastLink = link;
+      sharedOptions = linkOptions(values);
       if (link !== window.location.href) history.replaceState(null, '', link);
     },
     onBack: () => {

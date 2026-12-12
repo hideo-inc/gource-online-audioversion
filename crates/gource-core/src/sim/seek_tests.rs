@@ -412,3 +412,81 @@ fn a_log_with_nothing_to_play_is_left_alone() {
     let s = sim.status(&log);
     assert!(s.finished && s.files == 0 && s.length == 0.0);
 }
+
+#[test]
+fn recording_start_reconstructs_the_same_filtered_prefix_without_replay() {
+    let log = scenario();
+    for options in [
+        &[][..],
+        &[("file-filter", "y\\.c$")],
+        &[("max-files", "2")],
+        &[("file-idle-time", "2")],
+    ] {
+        for index in 1..log.commit_count() {
+            let mut expected = sim_for(&log, options);
+            expected.seek(&log, index as f64 / (log.commit_count() - 1) as f64);
+            let mut recorded = sim_for(&log, options);
+            // A byte position within the previous row selects exactly index.
+            let fraction = (index as f64 - 0.05) / log.commit_count() as f64;
+            recorded
+                .set_option("start-position", &fraction.to_string())
+                .unwrap();
+            recorded.reconstruct_start_position(&log);
+            assert_eq!(recorded.commit_cursor(), index, "{options:?}");
+            assert_eq!(files(&recorded), files(&expected), "{index} {options:?}");
+            assert_eq!(recorded.runtime, 0.0);
+            assert!(
+                recorded.user_map.is_empty(),
+                "historical actions are not replayed"
+            );
+            while recorded.settle() {}
+            assert_eq!(
+                recorded.runtime, 0.0,
+                "layout preparation is not video time"
+            );
+        }
+    }
+    let mut filtered = sim_for(&log, &[("user-filter", "ann"), ("start-position", "0.55")]);
+    filtered.reconstruct_start_position(&log);
+    assert_eq!(filtered.commit_cursor(), 4);
+    assert_eq!(files(&filtered), set(["/src/new.c"]));
+}
+
+#[test]
+fn sliced_recording_preparation_matches_seek_layout_and_first_tick() {
+    use crate::view::SceneView;
+    use crate::view_hash::hash_view;
+    let log = scenario();
+    for opts in [
+        &[][..],
+        &[("max-files", "2")],
+        &[("file-idle-time", "2")],
+        &[("user-filter", "ann")],
+    ] {
+        for position in ["0.15", "0.4", "0.55", "0.8"] {
+            let mut reference = sim_for(&log, opts);
+            reference.set_option("start-position", position).unwrap();
+            let mut sliced = sim_for(&log, opts);
+            sliced.set_option("start-position", position).unwrap();
+            reference.reconstruct_start_position(&log);
+            while reference.settle() {}
+            let mut work = RecordPreparation::new(&sliced, &log);
+            let mut units = 0;
+            while !work.step(&mut sliced, &log) {
+                units += 1;
+                assert!(units < 100_000);
+            }
+            assert_eq!(sliced.runtime, 0.0);
+            assert_eq!(files(&sliced), files(&reference));
+            let mut a = SceneView::default();
+            let mut b = SceneView::default();
+            for _ in 0..5 {
+                reference.update(&log, 1.0 / 60.0);
+                reference.extract_view(&log, &mut a);
+                sliced.update(&log, 1.0 / 60.0);
+                sliced.extract_view(&log, &mut b);
+                assert_eq!(hash_view(&a), hash_view(&b), "{opts:?} {position}");
+            }
+        }
+    }
+}

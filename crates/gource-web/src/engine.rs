@@ -13,7 +13,7 @@ use gource_core::events::EventLog;
 use gource_core::input::InputEvent;
 use gource_core::settings::{OptionEffect, OptionError, Settings};
 use gource_core::sim::Simulation;
-use gource_core::view::SceneView;
+use gource_core::view::{BrandView, SceneView};
 use gource_render::{Backend, BackendStats, Frame, FrameBuilder};
 use gource_sources::{BatchError, BatchSummary, apply_batch};
 
@@ -137,11 +137,24 @@ impl Timings {
     }
 }
 
+/// A recording's overlay (`record::brand`), pushed into the HUD after every
+/// extraction. Lines are left out when empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    pub watermark: bool,
+    /// Opacity of the card (0: none).
+    pub card_alpha: f32,
+    /// Heading, detail and footer.
+    pub card: [String; 3],
+}
+
 /// `GourceApp` without the JavaScript bindings.
 pub struct Engine<B: Backend, C: Clock> {
     log: EventLog,
     sim: Simulation,
     view: SceneView,
+    /// A recording's branding and cards, added to every extracted view.
+    overlay: Option<Overlay>,
     builder: FrameBuilder,
     frame: Frame,
     backend: B,
@@ -181,6 +194,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             log: EventLog::new(),
             sim: Simulation::new(settings),
             view: SceneView::default(),
+            overlay: None,
             builder: FrameBuilder::new(),
             frame: Frame::default(),
             backend,
@@ -343,7 +357,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             self.settle(Some(t0));
             dt
         };
-        self.sim.extract_view(&self.log, &mut self.view);
+        self.extract();
         let t1 = self.clock.now_ms();
         self.build(build_dt);
         let t2 = self.clock.now_ms();
@@ -399,15 +413,41 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             self.sim.update(&self.log, dt);
             self.ticks += 1;
             if i + 1 < ticks {
-                self.sim.extract_view(&self.log, &mut self.view);
+                self.extract();
                 self.build(dt);
             }
         }
-        self.sim.extract_view(&self.log, &mut self.view);
+        self.extract();
         let t1 = self.clock.now_ms();
         self.build(if ticks > 0 { dt } else { 0.0 });
         let t2 = self.clock.now_ms();
         self.draw(t0, t1, t2)
+    }
+
+    /// `Simulation::extract_view`, then the recording's overlay.
+    fn extract(&mut self) {
+        self.sim.extract_view(&self.log, &mut self.view);
+        let Some(o) = &self.overlay else {
+            return;
+        };
+        let view = &mut self.view;
+        let show = o.card_alpha > 0.0;
+        let mut card = [None; 3];
+        for (slot, text) in card.iter_mut().zip(&o.card) {
+            if show && !text.is_empty() {
+                *slot = Some(view.push_text(text));
+            }
+        }
+        view.hud.brand = Some(BrandView {
+            watermark: o.watermark,
+            card_alpha: if show { o.card_alpha } else { 0.0 },
+            card,
+        });
+    }
+
+    /// A recording's overlay for the next frames (`None`: none).
+    pub fn overlay_mut(&mut self) -> &mut Option<Overlay> {
+        &mut self.overlay
     }
 
     fn build(&mut self, dt: f32) {
@@ -472,7 +512,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     /// Render the current state again: no simulation tick, no animation,
     /// and not counted in the frame timings.
     fn redraw(&mut self) -> Result<(), B::Error> {
-        self.sim.extract_view(&self.log, &mut self.view);
+        self.extract();
         self.build(0.0);
         self.stats = self.backend.draw_frame(&self.frame)?;
         Ok(())
@@ -744,6 +784,14 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         self.behind = 0.0;
     }
 
+    /// One resumable opening-scene preparation unit, without extraction or ticks.
+    pub fn prepare_recording_unit(
+        &mut self,
+        preparation: &mut gource_core::sim::RecordPreparation,
+    ) {
+        preparation.step(&mut self.sim, &self.log);
+    }
+
     /// Output size of a recording: the drawable is exactly `width x height`
     /// (no CSS rounding as in [`Engine::resize`]) with `ui_scale` for every
     /// screen-space size. Draws the current state again.
@@ -766,7 +814,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     pub fn tick_without_drawing(&mut self, dt: f32) {
         self.sim.update(&self.log, dt);
         self.ticks += 1;
-        self.sim.extract_view(&self.log, &mut self.view);
+        self.extract();
     }
 
     /// Draw the current state (no tick, no animation).

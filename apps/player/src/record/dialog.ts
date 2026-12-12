@@ -24,13 +24,17 @@ import { recordIcon } from './feature';
 import { hooksActive, testConfig } from './hooks';
 import {
   BLOB_CAP,
+  DOWNLOAD_KEY,
   FRAME_RATES,
+  LENGTH_KEY,
   RECORD_OPTIONS_BY_NAME,
   RECORD_OPTION_DEFS,
   SIZE_PRESETS,
   fileStem,
   loadPresets,
   loadRemembered,
+  onOff,
+  repoCardName,
   saveRemembered,
   savePresets,
   type RecordUrlParams,
@@ -102,15 +106,14 @@ type Range = 'all' | 'current' | 'dates';
 type Ends = 'tail' | 'until-left' | 'loop';
 
 /** Video lengths offered, in seconds. */
-const LENGTHS = ['30', '60', '90'] as const;
+const LENGTHS = ['15', '30', '60', '90'] as const;
 const MAX_LENGTH = 14_400;
 /** What sets the speed: the live view's, a length (`custom`: the form's own), or the speed fields themselves. */
 type Length = 'screen' | (typeof LENGTHS)[number] | 'custom' | 'speed';
-/** A preset keeps the length asked for under this name; it is no option of the engine's. */
-const LENGTH_KEY = 'record-length';
 
 /** Everything the configuration screen edits. */
 interface Form {
+  download: boolean;
   size: string;
   custom: string;
   fps: string;
@@ -133,6 +136,14 @@ interface Form {
   agentKey: boolean;
   titleOn: boolean;
   title: string;
+  /** `record-branding`: the gource.online mark and the end card, on by default and free to turn off. */
+  branding: boolean;
+  /** `record-title-card`: one second naming the repository, its years and the video's length. */
+  titleCard: boolean;
+  /** `record-card-name`: the name on the cards; empty names nothing. */
+  cardName: string;
+  /** An on/off option given a value that is neither (sent as given, so the engine refuses it) until its box changes. */
+  invalid: Partial<Record<'record-branding' | 'record-title-card', string>>;
   name: string;
   metadata: string;
   hardware: string;
@@ -508,8 +519,10 @@ export class RecordDialog {
   }
 
   private initialForm(params?: RecordUrlParams): Form {
-    const remembered = loadRemembered();
     const url = params?.options ?? {};
+    const download = url[DOWNLOAD_KEY] === '1';
+    const remembered = download ? {} : loadRemembered();
+    const length = url[LENGTH_KEY];
     const rec = (name: string) => url[name] ?? remembered[name] ?? RECORD_OPTIONS_BY_NAME.get(name)!.default;
     this.supplied = new Set(Object.keys(url));
     const viewport = rec('record-viewport');
@@ -523,12 +536,13 @@ export class RecordDialog {
     const liveTitle = this.live_('title');
     const hidden = new Set(this.live_('hide').split(',').filter((s) => s !== '' && !NOT_OFFERED.has(s)));
     return {
+      download,
       size,
       custom: size === 'custom' ? viewport : '',
       fps: rec('record-framerate'),
       quality: rec('record-quality'),
-      length: 'screen',
-      seconds: '120',
+      length: length === undefined ? 'screen' : LENGTHS.find((s) => s === length) ?? 'custom',
+      seconds: length ?? '120',
       ...this.liveSpeed(),
       range: start || stop ? 'dates' : 'all',
       startDate: start,
@@ -541,6 +555,12 @@ export class RecordDialog {
       agentKey: this.live_('agent-key') === 'true',
       titleOn: true,
       title: liveTitle || (this.publicSource() ? this.host.display : ''),
+      branding: onOff(rec('record-branding')) ?? true,
+      titleCard: onOff(rec('record-title-card')) ?? true,
+      invalid: Object.fromEntries(
+        (['record-branding', 'record-title-card'] as const).flatMap((k) => (onOff(rec(k)) === null ? [[k, rec(k)]] : [])),
+      ),
+      cardName: url['record-card-name'] ?? (liveTitle || repoCardName(this.host.display, this.host.source.kind !== 'file' && !this.host.source.private)),
       name: url['record-name'] ?? '',
       metadata: url['record-metadata'] ?? (this.publicSource() ? 'embed' : 'none'),
       hardware: rec('record-hardware'),
@@ -620,6 +640,10 @@ export class RecordDialog {
     o['record-bitrate'] = f.bitrate.trim() || '0';
     o['record-keyframe-seconds'] = f.keyframe.trim() || '2';
     o['record-layout'] = f.layout;
+    o['record-branding'] = f.invalid['record-branding'] ?? (f.branding ? 'on' : 'off');
+    o['record-title-card'] = f.invalid['record-title-card'] ?? (f.titleCard ? 'on' : 'off');
+    o['record-card-name'] = f.cardName.trim();
+    o['record-history'] = this.host.source.partial ? 'partial' : 'complete';
     return o;
   }
 
@@ -643,6 +667,7 @@ export class RecordDialog {
     this.refs = {};
     const changed = (key: string) => {
       this.supplied.delete(key);
+      if (key === 'seconds-per-day') this.supplied.delete(LENGTH_KEY);
       this.confirmed = false;
       this.schedulePlan(PLAN_DELAY_MS);
     };
@@ -767,7 +792,7 @@ export class RecordDialog {
       'start-date',
     );
     const dates = h('div.rec-row.rec-dates', {}, text('startDate', 'From', { placeholder: 'YYYY-MM-DD' }, 'start-date'), text('stopDate', 'To', { placeholder: 'YYYY-MM-DD' }, 'stop-date'));
-    rangeField.append(dates, h('p.rec-note.rec-current-note', {}, 'Starting mid-history shows only the files changed from there on.'), h('p.rec-error', { 'data-for': 'start-date stop-date start-position' }));
+    rangeField.append(dates, h('p.rec-note.rec-current-note', {}, 'Starts with the files and tree at this position, then plays subsequent changes. Camera: automatic.'), h('p.rec-error', { 'data-for': 'start-date stop-date start-position' }));
 
     const endsField = radios(
       'ends',
@@ -804,10 +829,11 @@ export class RecordDialog {
       this.refs[`show:${el}`] = input;
       show.append(h('label.rec-check', {}, input, h('span', {}, HIDE_LABELS[el] ?? el[0]!.toUpperCase() + el.slice(1))));
     }
-    const check = (key: 'key' | 'agentKey' | 'titleOn', label: string, optKey: string) => {
+    const check = (key: 'key' | 'agentKey' | 'titleOn' | 'branding' | 'titleCard', label: string, optKey: string) => {
       const input = h('input', { type: 'checkbox', checked: f[key] });
       input.addEventListener('change', () => {
         f[key] = input.checked;
+        if (optKey === 'record-branding' || optKey === 'record-title-card') delete f.invalid[optKey];
         changed(optKey);
         this.syncVisibility();
       });
@@ -817,7 +843,12 @@ export class RecordDialog {
     show.append(check('key', 'File extension key', 'key'));
     if (this.supportsAgentKey()) show.append(check('agentKey', 'Agent key', 'agent-key'));
     const titleRow = h('div.rec-row', {}, check('titleOn', 'Title', 'title'), text('title', 'Title text', { placeholder: 'No title' }, 'title'));
-    const showField = h('fieldset.rec-field', {}, h('legend', {}, 'Show'), show, titleRow, h('p.rec-note', {}, 'The video can contain flashing (beams and bloom); untick Bloom to soften it.'));
+    // Branding is on by default and anyone can turn it off: it is never a paid feature.
+    const cardsRow = h('div.rec-row.rec-cards', {},
+      check('branding', 'gource.online mark and end card', 'record-branding'),
+      check('titleCard', 'Title card', 'record-title-card'),
+      text('cardName', 'Name on cards', { placeholder: 'No name', maxlength: 100 }, 'record-card-name'));
+    const showField = h('fieldset.rec-field', {}, h('legend', {}, 'Show'), show, titleRow, cardsRow, h('p.rec-note', {}, 'The video can contain flashing (beams and bloom); untick Bloom to soften it.'));
     if (this.live_('ai-filter') && this.live_('ai-filter') !== 'all') showField.append(h('p.rec-note', {}, 'The video will show the AI filter line.'));
     // A repository is known to be private; a log a page handed over only may be.
     if (this.host.source.private) showField.append(h('p.rec-warn', {}, this.host.source.kind === 'repo'
@@ -845,6 +876,16 @@ export class RecordDialog {
 
     const details = this.detailsBox();
     const presets = this.presetsBox();
+    if (this.filePicker()) {
+      const download = h('input', { type: 'checkbox', checked: f.download });
+      download.addEventListener('change', () => {
+        f.download = download.checked;
+        this.supplied.delete(DOWNLOAD_KEY);
+        this.confirmed = false;
+        this.renderPlan();
+      });
+      summary.append(h('label.rec-check', {}, download, h('span', {}, 'Use browser download')));
+    }
 
     this.body.replaceChildren(...kids(
       h('div.rec-top', {}, previewBox, summary),
@@ -910,6 +951,8 @@ export class RecordDialog {
     if (tail) tail.disabled = f.ends !== 'tail';
     const title = this.refs['title'] as HTMLInputElement | undefined;
     if (title) title.disabled = !f.titleOn;
+    const cardName = this.refs['cardName'] as HTMLInputElement | undefined;
+    if (cardName) cardName.disabled = !f.branding && !f.titleCard;
   }
 
   private detailsBox(): HTMLElement {
@@ -1055,7 +1098,7 @@ export class RecordDialog {
     const o = this.options();
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(o)) {
-      if (['title', 'start-date', 'stop-date', 'start-position', 'record-name'].includes(k)) continue;
+      if (['title', 'start-date', 'stop-date', 'start-position', 'record-name', 'record-card-name', 'record-history'].includes(k)) continue;
       out[k] = v;
     }
     // A speed found for this history is none for another: what it was found for is kept instead.
@@ -1099,17 +1142,32 @@ export class RecordDialog {
     take('record-bitrate', (v) => (f.bitrate = v));
     take('record-keyframe-seconds', (v) => (f.keyframe = v));
     take('record-layout', (v) => (f.layout = v));
+    for (const key of ['record-branding', 'record-title-card'] as const) {
+      take(key, (v) => {
+        const on = onOff(v);
+        if (on === null) {
+          f.invalid[key] = v;
+        } else {
+          delete f.invalid[key];
+          if (key === 'record-branding') f.branding = on;
+          else f.titleCard = on;
+        }
+      });
+    }
+    take('record-card-name', (v) => (f.cardName = v));
     take('record-ui-scale', (v) => (f.extra['record-ui-scale'] = v));
     take('record-format', (v) => (f.extra['record-format'] = v));
     take('time-scale', (v) => (f.timeScale = v));
     take('auto-skip-seconds', (v) => (f.autoSkip = v));
     take('seconds-per-day', (v) => {
+      this.supplied.delete(LENGTH_KEY);
       f.spd = this.secondsPerDay(v);
       f.length = 'speed';
       this.speedSet();
     });
     if (!supplied) {
       take(LENGTH_KEY, (v) => {
+        this.supplied.delete(LENGTH_KEY);
         if (v === 'screen') {
           f.spd = this.liveSpeed().spd;
           f.length = 'screen';
@@ -1442,9 +1500,14 @@ export class RecordDialog {
     dl.replaceChildren(...kids(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
   }
 
+  private filePicker(): ((options: unknown) => Promise<FileHandleLike>) | undefined {
+    if (hooksActive()) return testConfig().sink === 'blob' ? undefined : window.__recordSink;
+    const picker = (window as unknown as { showSaveFilePicker?: (options: unknown) => Promise<FileHandleLike> }).showSaveFilePicker;
+    return typeof picker === 'function' ? picker : undefined;
+  }
+
   private canPickFile(): boolean {
-    if (hooksActive()) return window.__recordSink !== undefined && testConfig().sink !== 'blob';
-    return typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function';
+    return !this.form.download && !!this.filePicker();
   }
 
   /** Creates or reconfigures the fork for `json` (REC-89). */
@@ -1506,25 +1569,32 @@ export class RecordDialog {
   private async dryRun(): Promise<void> {
     this.flushPlan();
     if (!this.plan || this.plan.estimate.empty) return;
+    if (await this.measure(this.optionsJson(), 'Calculating…')) this.renderPlan();
+  }
+
+  /**
+   * The sliced dry run of `json`, shown in the dialog's length line with a Stop button; true once `this.exact` holds
+   * its result. Stops when another dry run starts, Stop is pressed or the dialog leaves the config screen.
+   */
+  private async measure(json: string, label: string): Promise<boolean> {
     const token = ++this.dryRunToken;
-    const json = this.optionsJson();
     const state = this.body.querySelector('.rec-dry-state');
     let planner;
     try {
       planner = this.factory!.createPlanner(this.engine(), json);
     } catch (e) {
       if (state) state.textContent = errorText(parseWasmError(e, 'internal'));
-      return;
+      return false;
     }
     const cancel = h('button.btn.btn-small', { type: 'button', onclick: () => this.dryRunToken++ }, 'Stop');
     try {
       while (!planner.done()) {
         if (token !== this.dryRunToken || this.screen !== 'config') {
           if (state) state.textContent = '';
-          return;
+          return false;
         }
         planner.run_for(SLICE_MS);
-        if (state) state.replaceChildren(...kids(`Calculating… ${Math.floor(planner.progress() * 100)} % `, cancel));
+        if (state) state.replaceChildren(...kids(`${label} ${Math.floor(planner.progress() * 100)} % `, cancel));
         await nextTask();
       }
       const result = JSON.parse(planner.result_json()) as PlannerResult;
@@ -1532,20 +1602,35 @@ export class RecordDialog {
       if (this.recorder && this.recorderJson === json) this.recorder.set_exact_frames(result.frames);
       if (state) state.textContent = '';
       this.applyExact();
-      this.renderPlan();
+      return true;
     } finally {
       planner.free();
     }
   }
 
+  /**
+   * The cards need the measured length: the title card states it, and the end card closes a tail that waits for
+   * every user to leave. Without it the title leaves the length out and that end card shows longer.
+   */
+  private cardsNeedExactLength(): boolean {
+    const f = this.form;
+    return (f.titleCard && f.invalid['record-title-card'] === undefined) || (f.branding && f.ends === 'until-left');
+  }
+
   /** "Save frame as PNG" at the output size (US-13). */
-  private saveStill(): void {
+  private async saveStill(): Promise<void> {
     this.flushPlan();
     const p = this.plan;
     if (!p) return;
+    const token = ++this.previewToken;
+    window.clearTimeout(this.previewTimer);
     let rec: RecorderLike;
     try {
       rec = this.ensureRecorder(this.optionsJson());
+      while (!rec.prepare_for(SLICE_MS)) {
+        await nextTask();
+        if (token !== this.previewToken || this.recorder !== rec || this.screen !== 'config') return;
+      }
       rec.redraw();
     } catch (e) {
       this.announce(errorText(parseWasmError(e, 'internal')));
@@ -1586,9 +1671,8 @@ export class RecordDialog {
     }
     const name = `${fileStem(this.stem(), this.choice?.candidate.width ?? p.width, this.choice?.candidate.height ?? p.height, p.fps, new Date())}.mp4`;
     let picked: Promise<FileHandleLike> | null = null;
-    const test = testConfig();
-    const picker = hooksActive() ? window.__recordSink : (window as unknown as { showSaveFilePicker?: (o: unknown) => Promise<FileHandleLike> }).showSaveFilePicker;
-    if (picker && test.sink !== 'blob') {
+    const picker = this.form.download ? undefined : this.filePicker();
+    if (picker) {
       try {
         picked = picker.call(window, { suggestedName: name, types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] });
       } catch (e) {
@@ -1609,8 +1693,11 @@ export class RecordDialog {
       ['Quality', `${o['record-quality']}${o['record-bitrate'] !== '0' ? `, ${o['record-bitrate']} Mbps` : ''}`],
       ['Length', `up to ${clock(p.estimate.upper_s)}`],
       ['File', `up to ${formatBytes(p.estimate.size_upper_bytes)}`],
+      ['Save to', this.canPickFile() ? 'Choose a file' : 'Browser download'],
     ];
     if (o['loop'] === 'true') rows.push(['Loop', `yes, at most ${o['record-max-seconds']} s`]);
+    if (this.form.download) o[DOWNLOAD_KEY] = '1';
+    if (this.supplied.has(LENGTH_KEY)) o[LENGTH_KEY] = String(this.targetSeconds());
     const supplied = [...this.supplied].map((k) => `${k}=${o[k] ?? ''}`);
     this.body.replaceChildren(...kids(
       h('p', {}, 'Please check these values before the recording starts.'),
@@ -1670,11 +1757,16 @@ export class RecordDialog {
       o['record-ui-scale'] = String(cand.ui_scale);
       json = JSON.stringify(o);
     }
-    const rec = this.ensureRecorder(json);
+    let rec = this.ensureRecorder(json);
+    if (this.cardsNeedExactLength() && !(this.exact && this.exact.json === json)) {
+      // On Start, so the title card can say how long the video is. Stopped, the recording goes on without it.
+      await this.measure(json, 'Measuring the video for its title card…');
+      rec = this.ensureRecorder(json);
+    }
     plan = parsePlan(rec.plan_json());
     this.dryRunToken++;
     this.previewToken++;
-    saveRemembered(this.recordOptions());
+    if (!this.form.download) saveRemembered(this.recordOptions());
 
     const recipeBytes = this.form.metadata === 'embed' ? new TextEncoder().encode(rec.recipe_json('embedded', this.recipeContext(null))) : undefined;
     this.sink = sink;
@@ -1690,7 +1782,10 @@ export class RecordDialog {
       test: testConfig(),
       onProgress: (p) => this.onProgress(p),
       ...(reducedMotion() ? {} : { onThumb: (c: HTMLCanvasElement) => this.thumbCtx?.drawImage(c, 0, 0, this.thumbCtx.canvas.width, this.thumbCtx.canvas.height) }),
-      onState: () => undefined,
+      onState: (state) => {
+        if (state === 'starting') this.setProgressNote('Preparing scene…');
+        if (state === 'running') this.setProgressNote('Keep this tab open. You can keep using the viewer.');
+      },
     });
     this.recording = recording;
     this.plan = plan;
@@ -1987,8 +2082,8 @@ export class RecordDialog {
     const p = this.plan!;
     const c = this.choice?.candidate;
     this.screen = 'done';
-    playerHost.track('recording_finished', planProps(p));
-    this.setHead('Video saved', 'done');
+    playerHost.track('recording_finished', { ...planProps(p), branding: this.form.branding });
+    this.setHead(this.form.download ? 'Video ready' : 'Video saved', 'done');
     const name = this.sink?.name ?? '';
     this.sourceConfirmed = false;
     this.buildSidecars();
@@ -2002,7 +2097,7 @@ export class RecordDialog {
     // the person set is expected, so it is a note, not a caution).
     const cautions: Array<string> = [];
     const notes: Array<string> = [];
-    if (r.reason === 'cap') cautions.push(`Stopped at the ${formatBytes(BLOB_CAP)} in-memory limit (${clock(r.durationS)} of about ${clock((p.estimate.frames ?? p.estimate.upper_frames) / p.fps)} recorded); use Chrome or Edge to save to disk.`);
+    if (r.reason === 'cap') cautions.push(`Stopped at the ${formatBytes(BLOB_CAP)} in-memory limit (${clock(r.durationS)} of about ${clock((p.estimate.frames ?? p.estimate.upper_frames) / p.fps)} recorded). To save to disk, clear "Use browser download" in Chrome or Edge.`);
     if (r.reason === 'save') cautions.push('Stopped early: the file holds the frames recorded so far.');
     if (r.limit) notes.push('It ends at the maximum length you set.');
     if ((stats.atlas_evictions ?? 0) > 0) notes.push('Some labels were drawn from a smaller font cache.');
@@ -2029,7 +2124,9 @@ export class RecordDialog {
         h('div', {},
           h('p.rec-saved-name', {}, h('strong', {}, name)),
           h('p.rec-saved-facts', {}, `${clock(r.durationS)} · ${p.width}x${p.height} · ${p.fps} fps · ${formatBytes(r.bytes)}`))),
-      h('p.rec-local', {}, icon('lock'), h('span', {}, this.sink?.kind === 'file' ? 'Saved on this computer, where you chose. Nothing was uploaded.' : 'Saved on this computer, in your downloads. Nothing was uploaded.')),
+      h('p.rec-local', {}, icon('lock'), h('span', {}, this.sink?.kind === 'file'
+        ? 'Saved on this computer, where you chose. Nothing was uploaded.'
+        : 'Check your downloads. If the video is missing, choose Download video. Nothing was uploaded.')),
       ...cautions.map((n) => h('p.rec-warn.rec-caution', {}, icon('alert'), h('span', {}, n))),
       ...notes.map((n) => h('p.rec-note', {}, n)),
       h('details.rec-details', {}, h('summary', {}, 'Technical details'),
@@ -2128,6 +2225,7 @@ export class RecordDialog {
         if (this.screen === 'config') this.flushPlan();
         return this.plan;
       },
+      options: () => this.options(),
       frameHash: () => this.recorder?.frame_hash() ?? '',
       output: () => this.finishedBlob,
       captured: () => this.lastRun?.captured ?? new Map(),
