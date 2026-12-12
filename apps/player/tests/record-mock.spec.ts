@@ -192,6 +192,8 @@ test('T-24, REC-20, REC-21: progress, live region, pause of the live view, cance
   await openViewer(page);
   await setTest(page, { sink: 'blob', encoderDelayMs: 4 });
   const dialog = await openDialog(page, { max: '60' });
+  // Without the title card, Start does not measure the video first: the progress counts against the estimate.
+  await dialog.getByRole('checkbox', { name: 'Title card' }).uncheck();
   await dialog.locator('.rec-start').click();
   await expect(dialog.getByRole('progressbar')).toBeVisible();
   await expect.poll(() => state(page)).toBe('running');
@@ -521,6 +523,138 @@ test('REC-3, REC-124: record=1 opens the prefilled dialog, never starts, and con
   expect(await state(page)).toBe('confirm');
   await confirm.getByRole('button', { name: 'Back' }).click();
   await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible();
+});
+
+const recordOptions = (page: Page) => page.evaluate(() => window.__record!.options());
+
+test('branding: unticking turns it off, and a link turns it off with off, false or 0', async ({ page }) => {
+  await openViewer(page);
+  const dialog = await openDialog(page);
+  const mark = dialog.getByRole('checkbox', { name: 'gource.online mark and end card' });
+  const title = dialog.getByRole('checkbox', { name: 'Title card' });
+  await expect(mark).toBeChecked();
+  await expect(title).toBeChecked();
+  expect(await recordOptions(page)).toMatchObject({ 'record-branding': 'on', 'record-title-card': 'on' });
+  await mark.uncheck();
+  await title.uncheck();
+  expect(await recordOptions(page)).toMatchObject({ 'record-branding': 'off', 'record-title-card': 'off' });
+  await expect(dialog.locator('#rec-in-cardName')).toBeDisabled();
+
+  for (const [branding, titleCard] of [['false', '0'], ['off', 'no']]) {
+    await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-branding=${branding}&record-title-card=${titleCard}`));
+    const linked = page.getByRole('dialog', { name: 'Record video' });
+    await expect(linked).toBeVisible({ timeout: 15_000 });
+    await expect(linked.getByRole('checkbox', { name: 'gource.online mark and end card' })).not.toBeChecked();
+    await expect(linked.getByRole('checkbox', { name: 'Title card' })).not.toBeChecked();
+    expect(await recordOptions(page)).toMatchObject({ 'record-branding': 'off', 'record-title-card': 'off' });
+  }
+
+  // Anything else is refused, as the engine refuses it, until the box is set.
+  await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-branding=maybe`));
+  const refused = page.getByRole('dialog', { name: 'Record video' });
+  await expect(refused).toBeVisible({ timeout: 15_000 });
+  expect((await recordOptions(page))['record-branding']).toBe('maybe');
+  await expect(refused.locator('.rec-error, .rec-estimate').filter({ hasText: "invalid value 'maybe' for 'record-branding'" }).first()).toBeVisible();
+  await refused.getByRole('checkbox', { name: 'gource.online mark and end card' }).uncheck();
+  expect((await recordOptions(page))['record-branding']).toBe('off');
+});
+
+test('with the title card on, Start measures the video first so the card can state its length', async ({ page }) => {
+  await openViewer(page);
+  await setTest(page, { sink: 'blob' });
+  const dialog = await openDialog(page);
+  await expect(dialog.getByRole('checkbox', { name: 'Title card' })).toBeChecked();
+  await dialog.locator('.rec-start').click();
+  await expect.poll(() => state(page), { timeout: 15_000 }).toBe('done');
+  // The mock's dry run measures 80 % of its bound; the run stops at that count.
+  const plan = (await page.evaluate(() => window.__record!.plan())) as { estimate: { exact: boolean; frames: number } };
+  expect(plan.estimate.exact).toBe(true);
+  expect(await page.evaluate(() => window.__record!.frames())).toBe(plan.estimate.frames);
+});
+
+test('a host that sends a partial history records with record-history=partial', async ({ page }) => {
+  await openViewer(page);
+  await openDialog(page);
+  expect((await recordOptions(page))['record-history']).toBe('complete');
+  const fragment = new URLSearchParams({ src: LOG, partial: '1' });
+  await page.goto(`/?${RECORDING}#${fragment}`);
+  await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
+  await openDialog(page);
+  expect((await recordOptions(page))['record-history']).toBe('partial');
+});
+
+test('a download link fits the history, needs confirmation and leaves the next manual recording alone', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__recordSink = async () => { throw new Error('Unexpected file picker'); };
+  });
+  await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-download=1&record-length=30&record-max-seconds=30&record-viewport=1280x720&record-framerate=30`));
+  const dialog = page.getByRole('dialog', { name: 'Record video' });
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.getByRole('radio', { name: '30 seconds', exact: true })).toBeChecked();
+  await expect(dialog.locator('#rec-in-spd')).toHaveValue('2.5');
+  await expect(dialog.getByLabel('Use browser download')).toBeChecked();
+  expect(await state(page)).toBe('configuring');
+  await dialog.locator('.rec-start').click();
+  const confirm = page.getByRole('dialog', { name: 'Confirm recording' });
+  await expect(confirm.locator('.rec-supplied-list')).toContainText('record-download=1');
+  await expect(confirm.locator('.rec-supplied-list')).toContainText('record-length=30');
+  await expect(confirm).toContainText('Browser download');
+  expect(await page.evaluate(() => window.__record!.output())).toBeNull();
+  await confirm.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByRole('radio', { name: '60 seconds', exact: true }).check();
+  await dialog.locator('.rec-start').click();
+  await expect(confirm.locator('.rec-supplied-list')).not.toContainText('record-length');
+  await confirm.getByRole('button', { name: 'Start recording' }).click();
+  await expect.poll(() => state(page), { timeout: 15_000 }).toBe('done');
+  await expect(page.getByRole('heading', { name: 'Video ready' })).toBeVisible();
+  expect(await page.evaluate(() => window.__record!.output()?.size)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await page.locator('.record-btn').click();
+  await expect(dialog.getByLabel('Use browser download')).not.toBeChecked();
+  await expect(dialog.getByRole('radio', { name: 'Same as on screen' })).toBeChecked();
+  await expect(dialog.locator('#rec-in-max')).toHaveValue('');
+});
+
+test('an interrupted browser download never reports a completed file', async ({ page }) => {
+  await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-download=1&record-length=30&record-max-seconds=30`));
+  const dialog = page.locator('.rec-dialog');
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await setTest(page, { encoderErrorAt: 10 });
+  await dialog.locator('.rec-start').click();
+  await dialog.getByRole('button', { name: 'Start recording' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Recording stopped' })).toBeVisible();
+  await expect(dialog.locator('.rec-error-box')).toHaveAttribute('data-code', 'record_encoder_failed');
+  await dialog.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(() => state(page)).toBe('cancelled');
+  expect(await page.evaluate(() => window.__record!.output())).toBeNull();
+});
+
+test('a playback link never repeats the download request or carries its filename', async ({ page }) => {
+  await page.goto(playing(LOG, { title: 'Garden' }, `${RECORDING}&record=1&record-download=1&record-length=15&record-name=sensitive`));
+  await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible({ timeout: 15_000 });
+  const url = new URL(page.url());
+  expect(url.searchParams.get('mock-record')).toBe('1');
+  expect(url.search).not.toContain('sensitive');
+  expect(url.searchParams.has('record')).toBe(false);
+  expect(url.searchParams.has('record-download')).toBe(false);
+  expect(url.searchParams.has('record-length')).toBe(false);
+  expect(new URLSearchParams(url.hash.slice(1)).get('o.title')).toBe('Garden');
+  await page.reload();
+  await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
+  await expect(page.locator('.rec-dialog')).toBeHidden();
+});
+
+test('a bad length in a download link can be fixed or cancelled without a recording', async ({ page }) => {
+  await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-download=1&record-length=14401`));
+  const dialog = page.getByRole('dialog', { name: 'Record video' });
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.locator('.rec-error[data-for="length"]')).toContainText('1 to 14400 seconds');
+  await expect(dialog.locator('.rec-start')).toBeDisabled();
+  await dialog.locator('#rec-in-seconds').fill('15');
+  await expect(dialog.locator('.rec-start')).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.__record?.output() ?? null)).toBeNull();
 });
 
 test('the length of the video is chosen first, and the speed follows', async ({ page }) => {

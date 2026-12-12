@@ -123,6 +123,7 @@ mod seek;
 mod seek_tests;
 
 pub use attr::{AgentStats, AttrStats, AttrTotals, ModelStats, STATS_MAX_AGENTS, STATS_MAX_MODELS};
+pub use seek::RecordPreparation;
 
 /// Snapshot of playback state for the host UI.
 #[derive(Clone, Debug, Default, PartialEq)]

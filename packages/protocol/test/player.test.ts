@@ -5,7 +5,7 @@ import {
   PLAYER_LOG_FETCH, PLAYER_MAX_CHUNK_BYTES, PLAYER_MAX_FRAGMENT, PLAYER_MAX_LOG_BYTES, PLAYER_MIN_CHUNK_BYTES, PLAYER_PROTOCOL,
   PLAYER_MAX_AVATAR_PREVIEW_TEXT, PLAYER_PROTOCOL_VERSION, PlayerHandoffReceiver, PLAYER_FEATURES, PLAYER_MAX_AVATAR_ENTRIES,
   PLAYER_MAX_AVATAR_NAME, PLAYER_MAX_AVATAR_DATA_BYTES, parsePlayerAvatarData, playerAvatarData, playerAvatarsMessage, playerSupports, parsePlayerFragment, parsePlayerMessage, parsePlayerOrigins, playerHandoffMessages,
-  playerMessage, playerOriginAllowed, playerUrl, PLAYER_EVENTS, SIZE_CLASSES, type HandoffResult, type PlayerMessage,
+  playerMessage, playerOriginAllowed, playerShareUrl, playerUrl, PLAYER_EVENTS, SIZE_CLASSES, type HandoffResult, type PlayerMessage,
 } from '../src/index.js';
 
 const PLAYER = 'https://viewer.example.test/';
@@ -110,6 +110,8 @@ test('the player’s events carry only their own properties, each a fixed word, 
     ...['url', 'message', 'file'].flatMap((source) => SIZE_CLASSES.map((log_size) => ({ event: 'log_opened', props: { source, log_size, commits: 1200 } }))),
     { event: 'playback_ended', props: { watched_s: 0 } },
     { event: 'recording_started', props: { resolution: '1920x1080', fps: 60, duration_s: 30 } },
+    { event: 'recording_finished', props: { resolution: '1080x1920', fps: 30, duration_s: 15, branding: true } },
+    { event: 'recording_finished', props: { resolution: '1080x1080', fps: 60, branding: false } },
     { event: 'recording_failed', props: { resolution: '1280x720', fps: 30, reason: 'encoder_unavailable' } },
     { event: 'recording_failed', props: { reason: 'x'.padEnd(64, 'y') } },
   ];
@@ -136,6 +138,10 @@ test('the player’s events carry only their own properties, each a fixed word, 
     { ...failed, props: { reason: 22 } },
     { ...failed, props: { resolution: '1920x1080 ' } },
     { ...failed, props: { resolution: '0x0' } },
+    // `branding` is a boolean, and only `recording_finished` has it.
+    { ...envelope, type: 'event', event: 'recording_finished', props: { branding: 'on' } },
+    { ...envelope, type: 'event', event: 'recording_finished', props: { branding: 1 } },
+    { ...failed, props: { branding: true } },
     // Numbers are bounded counts and durations.
     { ...event, props: { commits: -1 } },
     { ...event, props: { commits: 1e9 + 1 } },
@@ -293,7 +299,7 @@ const BOB: readonly [string, string] = ['bob', 'v:1,acc:glasses'];
 
 test('the player announces its features, and a sender reads them; unknown words still read', () => {
   const features = playerMessage({ type: 'features', features: PLAYER_FEATURES });
-  expect(PLAYER_FEATURES).toEqual(['avatars']);
+  expect(PLAYER_FEATURES).toEqual(['avatars', 'partial-history']);
   const parsed = parsePlayerMessage(structuredClone(features));
   expect(parsed).toEqual({ message: features });
   expect(playerSupports((parsed as { message: PlayerMessage }).message, 'avatars')).toBe(true);
@@ -453,6 +459,29 @@ test('an avatar data URL the log could not come from is left out, and the log st
   expect(() => parsePlayerFragment('#src=%2Flog&avatars=%2Fa&avatars=%2Fb', PLAYER, SOURCES)).toThrow('Invalid player handoff.');
 });
 
+test('a link carries the page people share, on a source and never the player itself; any other is left out', () => {
+  const share = 'https://app.example.test/github/owner/repo?branch=dev';
+  const url = playerUrl(PLAYER, { src: 'https://app.example.test/log', share, options: { hide: 'date' } }, SOURCES);
+  expect(parsePlayerFragment(new URL(url).hash, PLAYER, SOURCES)).toEqual({ src: 'https://app.example.test/log', share, options: { hide: 'date' } });
+  expect(parsePlayerFragment('#src=%2Flog', PLAYER, SOURCES)).not.toHaveProperty('share');
+  for (const bad of [
+    'https://evil.example.test/a/b', 'https://app.example.test.evil.test/', '//app.example.test/a', '/github/a/b', 'http://app.example.test/a', 'https://viewer.example.test/',
+    'javascript:alert(1)', 'https://user:pass@app.example.test/a', 'https://app.example.test/a#x', 'https://app.example.test/a#', '', `https://app.example.test/${'x'.repeat(2048)}`,
+  ]) {
+    const hash = `#${new URLSearchParams({ src: '/log', share: bad })}`;
+    expect(parsePlayerFragment(hash, PLAYER, SOURCES), bad).toEqual({ src: 'https://viewer.example.test/log', options: {} });
+    expect(() => playerUrl(PLAYER, { src: '/log', share: bad, options: {} }, SOURCES), bad).toThrow('Invalid player handoff.');
+  }
+  expect(() => parsePlayerFragment('#src=%2Flog&share=https%3A%2F%2Fapp.example.test%2Fa&share=x', PLAYER, SOURCES)).toThrow('Invalid player handoff.');
+});
+
+test('the link to share is the page, with the options in its fragment', () => {
+  const page = 'https://app.example.test/github/owner/repo';
+  expect(playerShareUrl(page, {})).toBe(page);
+  expect(playerShareUrl(`${page}?branch=dev`, { 'seconds-per-day': '1', 'file-filter': 'a|b c' })).toBe(`${page}?branch=dev#seconds-per-day=1&file-filter=a%7Cb+c`);
+  expect(() => playerShareUrl(page, { 'Bad Name': '1' })).toThrow('Invalid player handoff.');
+});
+
 test('avatar data documents are exactly {"avatars": [[name, spec], ...]} within the message limits', () => {
   expect(parsePlayerAvatarData('{"avatars":[]}')).toEqual([]);
   expect(parsePlayerAvatarData(playerAvatarData([JANE, BOB, ['bob', 'v:2,acc:crown']]))).toEqual([JANE, BOB]);
@@ -486,5 +515,27 @@ test('the largest avatar data within the limits fits under the byte cap', () => 
     const text = playerAvatarData(list);
     expect(new TextEncoder().encode(text).byteLength, char).toBeLessThanOrEqual(PLAYER_MAX_AVATAR_DATA_BYTES);
     expect(parsePlayerAvatarData(text), char).toHaveLength(PLAYER_MAX_AVATAR_ENTRIES);
+  }
+});
+
+test('a partial history travels in the link (`partial=1`) and in begin (`partial: true`), and nothing else reads as one', () => {
+  const url = playerUrl(PLAYER, { src: '/log', title: 'owner/repo', options: {}, partial: true }, []);
+  expect(new URL(url).hash).toContain('partial=1');
+  expect(parsePlayerFragment(new URL(url).hash, PLAYER, [])).toEqual({ src: 'https://viewer.example.test/log', title: 'owner/repo', options: {}, partial: true });
+  // `partial: false` writes nothing; only `1` reads.
+  expect(new URL(playerUrl(PLAYER, { src: '/log', options: {}, partial: false }, [])).hash).not.toContain('partial');
+  for (const hash of ['#src=%2Flog&partial=0', '#src=%2Flog&partial=true', '#src=%2Flog&partial=1&partial=1'])
+    expect(() => parsePlayerFragment(hash, PLAYER, []), hash).toThrow('Invalid player handoff.');
+
+  const log = bytes(K + 1);
+  const messages = playerHandoffMessages(log, { id: 'handoff-p', options: {}, partial: true }, K);
+  expect(messages[0]).toMatchObject({ type: 'begin', partial: true });
+  expect(outcome(deliver(new PlayerHandoffReceiver(), delivered(messages)))).toEqual({ kind: 'complete', id: 'handoff-p', log, options: {}, partial: true });
+  const whole = playerHandoffMessages(log, { id: 'handoff-w', options: {} }, K);
+  expect('partial' in whole[0]!).toBe(false);
+  expect(outcome(deliver(new PlayerHandoffReceiver(), delivered(whole)))).toEqual({ kind: 'complete', id: 'handoff-w', log, options: {} });
+  for (const partial of [false, 1, 'yes']) {
+    const begin = { ...messages[0]!, partial };
+    expect(parsePlayerMessage(begin), String(partial)).toEqual({ code: 'invalid' });
   }
 });

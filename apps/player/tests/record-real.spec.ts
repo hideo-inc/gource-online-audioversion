@@ -48,6 +48,9 @@ interface RunSpec {
   layout?: 'fragmented' | 'faststart';
   /** `record-metadata` (`?log=` sources default to none). */
   metadata?: 'embed' | 'none';
+  seek?: number;
+  range?: 'current' | { start: string; stop: string };
+  openingTree?: boolean;
 }
 
 interface Analysis {
@@ -69,7 +72,7 @@ interface Analysis {
   decodeError: string;
   displayWidth: number;
   displayHeight: number;
-  compare: Array<{ index: number; mae: number; p99: number; max: number; png: string }>;
+  compare: Array<{ index: number; mae: number; p99: number; max: number; png: string; foregroundPixels: number }>;
   videoDuration: number;
   videoWidth: number;
   videoHeight: number;
@@ -85,6 +88,16 @@ async function openRun(page: Page, spec: RunSpec): Promise<void> {
   await page.goto(realLog(spec.log, spec.extra ?? '', 'fixed-dt=0.016666667'));
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 120_000 });
+  if (spec.seek !== undefined) {
+    await page.evaluate((fraction) => {
+      window.__gource!.app.seek(fraction);
+      window.__gource!.step(0);
+    }, spec.seek);
+    expect(await page.evaluate(() => window.__gource!.status().files)).toBe(3);
+    // The dialog reads the shell's periodically published status, rather
+    // than the direct engine hook. Wait for that status before opening it.
+    await expect.poll(async () => Number(await page.locator('.seek').inputValue())).toBeGreaterThan(0);
+  }
 }
 
 /** Opens the dialog, sets the fields, optionally runs the exact dry run; returns the plan. */
@@ -99,6 +112,15 @@ async function configure(page: Page, spec: RunSpec): Promise<{ frames: number; u
     await dialog.locator('#rec-in-spd').fill(spec.spd);
   }
   if (spec.maxSeconds) await dialog.locator('#rec-in-max').fill(spec.maxSeconds);
+  if (spec.range === 'current') {
+    await dialog.getByRole('radio', { name: 'From current position', exact: true }).check();
+    await expect(dialog.locator('.rec-current-note')).toContainText('Starts with the files and tree');
+    await expect(dialog).toContainText('Your zoom and rotation are not recorded.');
+  } else if (spec.range) {
+    await dialog.getByRole('radio', { name: 'Dates', exact: true }).check();
+    await dialog.locator('#rec-in-startDate').fill(spec.range.start);
+    await dialog.locator('#rec-in-stopDate').fill(spec.range.stop);
+  }
   if (spec.layout || spec.metadata) await dialog.locator('.rec-details').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   if (spec.layout) await dialog.locator('#rec-sel-layout').selectOption(spec.layout);
   if (spec.metadata) await dialog.locator('#rec-sel-metadata').selectOption(spec.metadata);
@@ -367,13 +389,15 @@ function analyse(page: Page, compareFrames: number[]): Promise<Analysis> {
       const a = captured.get(i);
       const b = decodedFrames.get(i);
       if (!a || !b || a.width !== b.width || a.height !== b.height) {
-        compare.push({ index: i, mae: -1, p99: -1, max: -1, png: pngs.get(i) ?? '' });
+        compare.push({ index: i, mae: -1, p99: -1, max: -1, png: pngs.get(i) ?? '', foregroundPixels: 0 });
         continue;
       }
       const hist = new Uint32Array(256);
       let sum = 0;
       let n = 0;
+      let foregroundPixels = 0;
       for (let k = 0; k < a.data.length; k += 4) {
+        if (Math.max(b.data[k]!, b.data[k + 1]!, b.data[k + 2]!) > 32) foregroundPixels++;
         for (let c = 0; c < 3; c++) {
           const d = Math.abs(a.data[k + c]! - b.data[k + c]!);
           sum += d;
@@ -397,7 +421,7 @@ function analyse(page: Page, compareFrames: number[]): Promise<Analysis> {
           break;
         }
       }
-      compare.push({ index: i, mae: sum / n, p99, max, png: pngs.get(i) ?? '' });
+      compare.push({ index: i, mae: sum / n, p99, max, png: pngs.get(i) ?? '', foregroundPixels });
     }
 
     // <video>: metadata, duration, seek.
@@ -505,6 +529,11 @@ async function runAndVerify(page: Page, info: TestInfo, spec: RunSpec): Promise<
   for (const c of a.compare) {
     if (c.png) writeFileSync(join(PNG_DIR, `f3-web-${spec.name}-frame${c.index}.png`), Buffer.from(c.png.split(',')[1]!, 'base64'));
   }
+  if (spec.openingTree) {
+    // All HUD/name/user layers are hidden in this fixture. These decoded
+    // pixels must be the opening tree, not a date or a newly arriving user.
+    expect(a.compare.find((c) => c.index === 0)!.foregroundPixels).toBeGreaterThan(100);
+  }
 
   // The file: plan frame count, duration frames/fps, decodable, playable.
   if (plan.frames > 0) expect(run.frames).toBe(plan.frames);
@@ -549,6 +578,23 @@ async function runAndVerify(page: Page, info: TestInfo, spec: RunSpec): Promise<
 }
 
 test.describe.configure({ mode: 'serial' });
+
+test('#199: current position encodes the reconstructed opening tree in portrait with no replay budget', async ({ page }, info) => {
+  await runAndVerify(page, info, {
+    name: 'current-scene-portrait', log: '/samples/recording-current-scene.log',
+    size: '1080x1920', fps: '30', spd: '1', maxSeconds: '1', exact: true,
+    seek: 0.45, range: 'current', openingTree: true,
+    extra: '&hide=date,users,filenames,dirnames&background-colour=000000',
+  });
+});
+
+test('#199: Dates still exports its selected activity in square with the exact duration', async ({ page }, info) => {
+  await runAndVerify(page, info, {
+    name: 'dates-square', log: '/samples/recording-current-scene.log',
+    size: '1080x1080', fps: '30', spd: '1', maxSeconds: '1', exact: true,
+    range: { start: '2024-01-05', stop: '2024-01-08' },
+  });
+});
 
 test('records the AI co-authors sample at 1080p60 to a file that decodes with the planned frames', async ({ page }, info) => {
   await runAndVerify(page, info, { name: 'ai-coauthors-1080p60', log: '/samples/ai-coauthors.log', size: '1920x1080', exact: true, metadata: 'embed' });

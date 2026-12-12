@@ -304,11 +304,11 @@ test.describe('supplemental avatar data', () => {
   const avatarCalls = async (page: import('@playwright/test').Page) => (await mockCalls(page)).filter((c) => c.startsWith('set_avatar('));
   const ALICE = 'set_avatar(Alice,v:2,tint:3366cc,acc:crown,top:curly)';
 
-  test('the player announces the avatars feature before each ready, to the senders only', async ({ page }) => {
+  test('the player announces its features (avatars, partial history) before each ready, to the senders only', async ({ page }) => {
     await page.goto(`${o.sender}/page.html`);
     await embed(page, `${o.player}/?mock=1`);
     await expect.poll(() => gotAllTypes(page)).toEqual(['features', 'ready']);
-    expect((await got(page))[0]).toMatchObject({ origin: o.player, fromPlayer: true, features: ['avatars'] });
+    expect((await got(page))[0]).toMatchObject({ origin: o.player, fromPlayer: true, features: ['avatars', 'partial-history'] });
   });
 
   test('data sent with the log is applied before the first frame, and the log plays at once', async ({ page }) => {
@@ -691,6 +691,24 @@ test.describe('events for the page that opened or embeds the player', () => {
     await opened.goto('about:blank');
     await expect.poll(async () => (await gotEvents(page)).map((e) => e.event)).toContain('playback_ended');
     expect(await gotTypes(page)).toEqual([]);
+  });
+
+  test('an agent MP4 link: the sender hears the finished recording with the branding it asked for', async ({ page }) => {
+    const agent = 'record=1&record-download=1&record-length=15&record-max-seconds=15&record-viewport=1280x720&record-framerate=30';
+    for (const [extra, branding] of [['&record-branding=off&record-title-card=off', false], ['', true]] as const) {
+      await page.goto(`${o.sender}/page.html`);
+      const opened = await openPlayer(page, `${o.player}/?mock=1&mock-record=1&${agent}${extra}${fragment({ src: `${o.logs}/events.log`, title: 'Public repo' })}`);
+      const dialog = opened.locator('.rec-dialog');
+      await expect(dialog).toBeVisible({ timeout: 15_000 });
+      const mark = dialog.getByRole('checkbox', { name: 'gource.online mark and end card' });
+      await (branding ? expect(mark).toBeChecked() : expect(mark).not.toBeChecked());
+      await dialog.locator('.rec-start').click();
+      await opened.getByRole('dialog', { name: 'Confirm recording' }).getByRole('button', { name: 'Start recording' }).click();
+      await expect.poll(() => opened.evaluate(() => (window as unknown as { __record?: { state(): string } }).__record?.state()), { timeout: 15_000 }).toBe('done');
+      await expect.poll(async () => (await gotEvents(page)).find((e) => e.event === 'recording_finished')?.props, { timeout: 15_000 })
+        .toMatchObject({ branding, resolution: '1280x720', fps: 30 });
+      await opened.close();
+    }
   });
 
   test('embedded: the page around the player hears a local file open, never its name', async ({ page }) => {

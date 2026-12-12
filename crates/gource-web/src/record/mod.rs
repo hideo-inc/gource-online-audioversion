@@ -18,6 +18,7 @@
 //!   resolved plan (5.2, REC-35, REC-38).
 //! - [`stop`]: stop conditions and progress, shared by the recorder and the
 //!   dry run (REC-10, REC-17, REC-67).
+//! - [`brand`]: the watermark and the title and end cards.
 //! - [`driver`]: the recorder engine, generic over backend and clock.
 //! - [`planner`]: the exact dry run (REC-67).
 //! - [`recipe`]: the recipe JSON (5.10).
@@ -25,6 +26,7 @@
 //! - [`mux`]: `gource-mux` configured from JSON, for the page.
 //! - `wasm` (wasm32 only): `GourceRecorder`, `RecordPlanner`, `Mp4Muxer`.
 
+pub mod brand;
 pub mod driver;
 pub mod encoder;
 pub mod estimate;

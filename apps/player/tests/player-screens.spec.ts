@@ -36,6 +36,32 @@ test('the options panel changes the engine, and a log by URL keeps its link equa
   await expect(page.locator('select.speed')).toHaveValue('fast');
 });
 
+test('with a page to share, Copy link gives that page with the view\'s options, and the player keeps its own link', async ({ page }) => {
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(window, '__copied', { value: copied });
+    Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => ({ writeText: async (text: string) => { copied.push(text); } }) });
+  });
+  const share = `${o.logs}/github/owner/repo?branch=dev`;
+  const copy = async () => {
+    await page.getByRole('button', { name: 'Copy link to this view' }).click();
+    return page.evaluate(() => (window as unknown as { __copied: string[] }).__copied.at(-1));
+  };
+  await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/screens.log`, title: 'Linked', share, 'o.time-scale': '2' })}`);
+  await expectState(page, 'playing');
+  expect(await copy()).toBe(`${share}#time-scale=2`);
+  await page.locator('select.speed').selectOption('normal');
+  await expect.poll(() => new URL(page.url()).hash).not.toContain('time-scale');
+  expect(await copy()).toBe(share);
+  // The address bar keeps the link that plays, the page to share in it.
+  expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('share')).toBe(share);
+  // A page elsewhere is not shared: the log still plays, with the player's own link.
+  await page.goto('about:blank');
+  await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/screens.log`, share: 'https://evil.example/x' })}`);
+  await expectState(page, 'playing');
+  expect(await copy()).toBe(page.url());
+});
+
 test('a log the player\'s own server on this computer serves (npx gource-online) has no link to copy', async ({ page }) => {
   await page.goto(`${o.player}/?mock=1${fragment({ src: '/same-cli.log', title: 'my checkout' })}`);
   await expectState(page, 'playing');

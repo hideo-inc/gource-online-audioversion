@@ -34,6 +34,10 @@ export const RECORD_OPTION_DEFS: readonly RecordOptionDef[] = [
   { name: 'record-max-seconds', default: '0', choices: [], range: [1, 14400], special: ['0'] },
   { name: 'record-metadata', default: 'embed', choices: ['embed', 'none'], range: null, special: [] },
   { name: 'record-name', default: '', choices: [], range: null, special: [] },
+  { name: 'record-branding', default: 'on', choices: ['on', 'off'], range: null, special: [] },
+  { name: 'record-card-name', default: '', choices: [], range: null, special: [] },
+  { name: 'record-title-card', default: 'on', choices: ['on', 'off'], range: null, special: [] },
+  { name: 'record-history', default: 'complete', choices: ['complete', 'partial'], range: null, special: [] },
 ];
 
 export const RECORD_OPTIONS_BY_NAME: ReadonlyMap<string, RecordOptionDef> = new Map(RECORD_OPTION_DEFS.map((d) => [d.name, d]));
@@ -53,6 +57,15 @@ export const FRAME_RATES = ['24', '25', '30', '60'] as const;
 /** Largest Blob the in-memory sink builds (REC-63). */
 export const BLOB_CAP = 1024 * 1024 * 1024;
 
+// These select controls in the dialog. Neither is an engine or recipe option.
+export const LENGTH_KEY = 'record-length';
+export const DOWNLOAD_KEY = 'record-download';
+
+/** Only an explicit request to open this dialog can change its destination. */
+export function downloadRequested(params: URLSearchParams): boolean {
+  return params.get('record') === '1' && params.get(DOWNLOAD_KEY) === '1' && params.getAll(DOWNLOAD_KEY).length === 1;
+}
+
 /** Recording options read from the page URL at load time (REC-3). */
 export interface RecordUrlParams {
   /** `record=1`: open the dialog once the history is complete. */
@@ -69,6 +82,11 @@ export function parseRecordParams(search: string): RecordUrlParams {
     if (RECORD_OPTIONS_BY_NAME.has(key)) options[key] = value;
   }
   const open = params.get('record') === '1';
+  if (open) {
+    const length = params.get(LENGTH_KEY);
+    if (length !== null) options[LENGTH_KEY] = length;
+    if (downloadRequested(params)) options[DOWNLOAD_KEY] = '1';
+  }
   return { open, options };
 }
 
@@ -88,7 +106,7 @@ export function takeInitialRecordParams(): RecordUrlParams | null {
 const LAST_KEY = 'gource.record.last';
 const PRESETS_KEY = 'gource.record.presets';
 
-/** The values remembered between recordings: size, frame rate, quality, format, end (REC-88). */
+/** The values remembered between recordings: size, frame rate, quality, format, end, branding and title card (REC-88). */
 export const REMEMBERED = [
   'record-viewport',
   'record-framerate',
@@ -96,7 +114,28 @@ export const REMEMBERED = [
   'record-format',
   'record-tail-seconds',
   'record-max-seconds',
+  'record-branding',
+  'record-title-card',
 ] as const;
+
+/**
+ * The repository's name for the cards when the log's display name is one (`owner/repo`, or a GitLab group path) and
+ * the log is public: a log a page handed over may be private, and a local file has no repository name.
+ */
+export function repoCardName(display: string, publicLog: boolean): string {
+  return publicLog && /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/.test(display) && display.length <= 100 ? display : '';
+}
+
+/**
+ * An on/off value from a link, a preset or a recipe: `on`, `true`, `1` or `yes` is on, `off`, `false`, `0` or `no` is
+ * off (any case), anything else is `null` and goes to the engine as given, which refuses it.
+ */
+export function onOff(value: string): boolean | null {
+  const v = value.trim().toLowerCase();
+  if (['on', 'true', '1', 'yes'].includes(v)) return true;
+  if (['off', 'false', '0', 'no'].includes(v)) return false;
+  return null;
+}
 
 function readJson(key: string): unknown {
   try {

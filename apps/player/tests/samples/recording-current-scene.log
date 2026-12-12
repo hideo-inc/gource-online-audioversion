@@ -1,0 +1,10 @@
+1704067200|Alice|A|/README.md
+1704067200|Alice|A|/src/keep.rs
+1704067200|Alice|A|/obsolete/gone.rs
+1704153600|Alice|M|/src/keep.rs
+1704240000|Alice|D|/obsolete/gone.rs
+1704326400|Bob|A|/docs/guide.md
+1704412800|Bob|A|/next/later.rs
+1704499200|Bob|M|/README.md
+1704585600|Alice|D|/src/keep.rs
+1704672000|Alice|A|/end/done.rs

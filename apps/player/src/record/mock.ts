@@ -250,6 +250,8 @@ export class MockRecorder implements RecorderLike {
     this.index = -1;
   }
 
+  prepare_for(): boolean { return true; }
+
   private total(): number {
     return this.exact ?? this.config.frames;
   }
@@ -372,7 +374,9 @@ class MockPlanner implements PlannerLike {
     return Math.min(1, this.slices / 5);
   }
   result_json(): string {
-    const frames = Math.round(this.config.frames * 0.8);
+    // A run cut by its maximum length has that length, as in the engine; otherwise a little less than the bound.
+    const limited = this.config.max > 0 && this.config.frames === Math.ceil(this.config.max * this.config.fps);
+    const frames = limited ? this.config.frames : Math.round(this.config.frames * 0.8);
     return JSON.stringify({
       done: this.done(),
       frames,

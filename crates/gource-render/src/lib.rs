@@ -27,6 +27,7 @@
 mod agent_key;
 mod avatar;
 pub mod avatar_atlas;
+pub mod brand;
 mod builder;
 mod deco;
 pub mod deco_atlas;

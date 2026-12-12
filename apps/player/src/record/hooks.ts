@@ -35,6 +35,8 @@ export interface RecordTestHook {
   cancel(choice: 'keep' | 'save' | 'discard'): void;
   sinkBytes(): number;
   plan(): unknown;
+  /** The recording options the dialog sends to the engine now. */
+  options(): Record<string, string>;
   frameHash(): string;
   /** The finished file of the in-memory sink. */
   output(): Blob | null;

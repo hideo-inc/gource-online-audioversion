@@ -8,9 +8,19 @@ cd your-repository
 npx -y gource-online@<version>
 ```
 
-Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.6`, or use the
+Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.7`, or use the
 `beta` dist-tag (`npx -y gource-online@beta`); the player's start screen shows the command
 with the version it belongs to.
+
+An AI agent can run it for you. For a video, give an agent with desktop browser and download
+access this one line.
+
+> Read https://gource.online/llms.txt and use Gource Online to record this repository as a 30-second MP4. Save it in Downloads and give me the file path.
+
+The command prints the local player link. The agent sets up the recording in Chrome or Edge,
+confirms it, saves the browser download and checks the actual file. The video stays on the
+computer. The command's `--output` option saves a history file for later playback.
+To watch, ask "Read https://gource.online/llms.txt and visualize my Git repositories with Gource Online."
 
 It reads the history with `git log`, starts a small web server on `127.0.0.1` and opens
 the Gource player in your browser: playback, options, recording to MP4 and the AI
@@ -24,7 +34,7 @@ read, a green dot while the server runs:
 
 ```
 
-  ◆ Gource Online 0.2.0-beta.6
+  ◆ Gource Online 0.2.0-beta.7
 
   Your history stays on this computer.
   • Reads names, emails, dates, subjects and file paths, never file contents.
@@ -53,7 +63,7 @@ the counts updating in place. A `FORCE_COLOR` set by a CI service or a test runn
 codes to piped output. The link itself is never styled.
 
 ```
-gource-online 0.2.0-beta.6
+gource-online 0.2.0-beta.7
 
 Your history stays on this computer.
   - Reads names, emails, dates, subjects and file paths, never file contents.

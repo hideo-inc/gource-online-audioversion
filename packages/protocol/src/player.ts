@@ -20,8 +20,9 @@ export const PLAYER_HANDOFF_TIMEOUT_MS = 60_000;
  * What this player understands beyond the base handoff, announced in `features` before `ready`. `avatars`: the
  * supplemental avatar data (`avatars-pending`, `avatars`) that may follow a log handed over by `postMessage`.
  */
-export const PLAYER_FEATURES: readonly PlayerFeature[] = Object.freeze(['avatars'] as const);
-export type PlayerFeature = 'avatars';
+export const PLAYER_FEATURES: readonly PlayerFeature[] = Object.freeze(['avatars', 'partial-history'] as const);
+/** `partial-history`: the player reads `partial` in `begin` (a link's `partial=1` needs no announcement, only a player that knows it). */
+export type PlayerFeature = 'avatars' | 'partial-history';
 /** Most `[name, spec]` pairs in one `avatars` message: the engine's cap on names with a custom avatar. */
 export const PLAYER_MAX_AVATAR_ENTRIES = 4096;
 /** Longest author name in an `avatars` message, in UTF-16 units. */
@@ -74,6 +75,18 @@ export interface PlayerUrlHandoff {
    * rules as `src`. `parsePlayerFragment` leaves out one that `src` would refuse, so the log plays without avatars.
    */
   avatars?: string;
+  /**
+   * The page people open to see this log, at one of the sources: "Copy link" gives its address (`playerShareUrl`)
+   * instead of the player's own long link. `parsePlayerFragment` leaves out one that is not, and the player's own
+   * link is copied.
+   */
+  share?: string;
+  /**
+   * The log holds only the most recent part of the history (a service's limit). The player then states no years or
+   * contributors of it, in a recording's cards. Fragment `partial=1`; a player older than the `partial-history` feature
+   * refuses a link with it.
+   */
+  partial?: boolean;
 }
 
 /** `cancelled`: the player gave up waiting, because the person opened another log. */
@@ -84,7 +97,9 @@ export type PlayerMessage = Envelope & (
   /** Player to sender: loaded and waiting for a log. */
   | { type: 'ready' }
   /** Sender to player: a log of `bytes` bytes follows in `chunks` chunks of `chunk_bytes` (the last may be shorter). */
-  | { type: 'begin'; id: string; bytes: number; chunk_bytes: number; chunks: number; title?: string; options: PlayerOptions }
+  | { type: 'begin'; id: string; bytes: number; chunk_bytes: number; chunks: number; title?: string; options: PlayerOptions;
+    /** Only the most recent part of the history; only to a player that announced `partial-history`. */
+    partial?: true }
   /** Sender to player: chunk `seq` (from 0), transferred. */
   | { type: 'chunk'; id: string; seq: number; data: ArrayBuffer }
   | { type: 'end'; id: string }
@@ -244,6 +259,15 @@ function checkSrc(src: unknown, player: URL, sources: readonly string[]): string
   return url.href;
 }
 
+/** A page on one of the sources: never the player's own origin, so a link to it can always be told from the player's. */
+function checkShare(share: unknown, sources: readonly string[]): string {
+  if (typeof share !== 'string' || !share || share.length > MAX_SRC) throw invalid();
+  let url: URL;
+  try { url = new URL(share); } catch { throw invalid(); }
+  if (url.username || url.password || share.includes('#') || !playerOriginAllowed(url.origin, sources)) throw invalid();
+  return url.href;
+}
+
 function playerPage(player: string): URL {
   if (typeof player !== 'string' || player.includes('#')) throw invalid();
   let url: URL;
@@ -264,6 +288,9 @@ export function playerUrl(player: string, handoff: PlayerUrlHandoff, sources: re
     params.set('title', handoff.title);
   }
   if (handoff.avatars !== undefined) params.set('avatars', checkSrc(handoff.avatars, url, sources));
+  if (handoff.share !== undefined) params.set('share', checkShare(handoff.share, sources));
+  if (handoff.partial !== undefined && typeof handoff.partial !== 'boolean') throw invalid();
+  if (handoff.partial) params.set('partial', '1');
   if (!validOptions(handoff.options)) throw invalid();
   for (const [name, value] of Object.entries(handoff.options)) params.set(`o.${name}`, value);
   const fragment = params.toString();
@@ -273,9 +300,22 @@ export function playerUrl(player: string, handoff: PlayerUrlHandoff, sources: re
 }
 
 /**
+ * The address "Copy link" gives for a log with a `share` page: that page, with the option values that make this view in
+ * its fragment (`#seconds-per-day=1`), where no server sees them. The page gives them back as a handoff's `options`.
+ */
+export function playerShareUrl(share: string, options: PlayerOptions): string {
+  if (!validOptions(options)) throw invalid();
+  const url = new URL(share);
+  url.hash = new URLSearchParams(options).toString();
+  return url.href;
+}
+
+/**
  * Reads the player's own fragment. `player` is the player page's URL; `sources` the origins it may fetch logs from.
- * Keys: `src`, `title`, `o.<option>` and `avatars`; any other, or a repeated one, refuses the link. An `avatars` URL
- * that `src` would refuse is left out, and the log plays without avatars.
+ * Keys: `src`, `title`, `o.<option>`, `avatars`, `share` and `partial` (only `1`); any other, or a repeated one,
+ * refuses the link. An
+ * `avatars` URL that `src` would refuse is left out, and the log plays without avatars. A `share` page that is not on
+ * one of the sources is left out too.
  */
 export function parsePlayerFragment(hash: string, player: string, sources: readonly string[]): PlayerUrlHandoff {
   if (typeof hash !== 'string') throw invalid();
@@ -284,22 +324,29 @@ export function parsePlayerFragment(hash: string, player: string, sources: reado
   const page = new URL(player);
   page.hash = '';
   const seen = new Set<string>(), options: Record<string, string> = {};
-  let src: string | undefined, name: string | undefined, avatars: string | undefined;
+  let src: string | undefined, name: string | undefined, avatars: string | undefined, share: string | undefined;
+  let partial = false;
   for (const [key, value] of new URLSearchParams(fragment)) {
     if (seen.has(key)) throw invalid();
     seen.add(key);
     if (key === 'src') src = value;
     else if (key === 'title') name = value;
     else if (key === 'avatars') avatars = value;
+    else if (key === 'share') share = value;
+    else if (key === 'partial' && value === '1') partial = true;
     // Checked before it is a key, so `o.__proto__` cannot slip past as a prototype assignment.
     else if (key.startsWith('o.') && OPTION_NAME.test(key.slice(2))) options[key.slice(2)] = value;
     else throw invalid();
   }
   if (name !== undefined && !title(name)) throw invalid();
   if (!validOptions(options)) throw invalid();
-  const handoff: PlayerUrlHandoff = { src: checkSrc(src, page, sources), ...(name === undefined ? {} : { title: name }), options };
+  const handoff: PlayerUrlHandoff = { src: checkSrc(src, page, sources), ...(name === undefined ? {} : { title: name }), options,
+    ...(partial ? { partial: true } : {}) };
   if (avatars !== undefined) {
     try { handoff.avatars = checkSrc(avatars, page, sources); } catch { /* Not an allowed source: no avatars. */ }
+  }
+  if (share !== undefined) {
+    try { handoff.share = checkShare(share, sources); } catch { /* Not a page of an allowed source: the player's own link. */ }
   }
   return handoff;
 }
@@ -336,7 +383,8 @@ export function parsePlayerMessage(data: unknown): { message: PlayerMessage } | 
   switch (data.type) {
     case 'ready': ok = exactKeys(data, base); break;
     case 'begin':
-      ok = exactKeys(data, [...base, 'id', 'bytes', 'chunk_bytes', 'chunks', 'options'], ['title']) && id(data.id)
+      ok = exactKeys(data, [...base, 'id', 'bytes', 'chunk_bytes', 'chunks', 'options'], ['title', 'partial']) && id(data.id)
+        && (data.partial === undefined || data.partial === true)
         && count(data.bytes, 1, PLAYER_MAX_LOG_BYTES) && count(data.chunk_bytes, PLAYER_MIN_CHUNK_BYTES, PLAYER_MAX_CHUNK_BYTES)
         && data.chunks === Math.ceil((data.bytes as number) / (data.chunk_bytes as number))
         && (data.title === undefined || title(data.title)) && validOptions(data.options);
@@ -383,7 +431,8 @@ export type HandoffResult =
    * arrived with the log, and `pending` when it is still to come: then the receiver takes one more message, reported
    * as `avatars`.
    */
-  | { kind: 'complete'; id: string; log: Uint8Array; title?: string; options: PlayerOptions; avatars?: readonly PlayerAvatarEntry[] | 'pending' }
+  | { kind: 'complete'; id: string; log: Uint8Array; title?: string; options: PlayerOptions; avatars?: readonly PlayerAvatarEntry[] | 'pending';
+    partial?: true }
   /** The supplemental avatar data declared for log `id`, after the log: empty when the sender sent none, gave up or sent a bad list. */
   | { kind: 'avatars'; id: string; avatars: readonly PlayerAvatarEntry[] }
   /** The handoff failed. Reported once; everything after it is ignored. */
@@ -452,7 +501,7 @@ export class PlayerHandoffReceiver {
     this.state = avatars === 'pending' ? 'supplement' : 'closed';
     return {
       kind: 'complete', id: begin.id, log, ...(begin.title === undefined ? {} : { title: begin.title }), options: begin.options,
-      ...(avatars === undefined ? {} : { avatars }),
+      ...(avatars === undefined ? {} : { avatars }), ...(begin.partial ? { partial: true } : {}),
     };
   }
 
@@ -535,7 +584,8 @@ export function playerAvatarsMessage(id: string, avatars: readonly PlayerAvatarE
  * exactly its bytes (never the log's whole underlying buffer, which a view such as Node's `Buffer` shares
  * with other data), so it can be transferred.
  */
-export function playerHandoffMessages(log: Uint8Array, handoff: { id: string; title?: string; options: PlayerOptions },
+/** `partial`: send only to a player that announced `partial-history`. */
+export function playerHandoffMessages(log: Uint8Array, handoff: { id: string; title?: string; options: PlayerOptions; partial?: boolean },
   chunkBytes = PLAYER_MAX_CHUNK_BYTES): PlayerMessage[] {
   if (!HANDOFF_ID.test(handoff.id) || !count(chunkBytes, PLAYER_MIN_CHUNK_BYTES, PLAYER_MAX_CHUNK_BYTES)
     || !(log.buffer instanceof ArrayBuffer) || !count(log.byteLength, 1, PLAYER_MAX_LOG_BYTES)
@@ -547,7 +597,8 @@ export function playerHandoffMessages(log: Uint8Array, handoff: { id: string; ti
   }
   return [
     playerMessage({ type: 'begin', id: handoff.id, bytes: log.byteLength, chunk_bytes: chunkBytes, chunks: chunks.length,
-      ...(handoff.title === undefined ? {} : { title: handoff.title }), options: handoff.options }),
+      ...(handoff.title === undefined ? {} : { title: handoff.title }), options: handoff.options,
+      ...(handoff.partial ? { partial: true as const } : {}) }),
     ...chunks,
     playerMessage({ type: 'end', id: handoff.id }),
   ];

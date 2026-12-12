@@ -5,10 +5,10 @@ site, third-party pages and the CLI talk to the player only through this protoco
 
 ## Public log by URL
 
-The page opens the player at `playerUrl(player, { src, title?, avatars?, options }, sources)`:
+The page opens the player at `playerUrl(player, { src, title?, avatars?, share?, options }, sources)`:
 
 ```
-https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&o.<option>=<value>
+https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&share=<page URL>&o.<option>=<value>
 ```
 
 - **Fragment:** everything is in the fragment, which browsers never send to a server. `playerUrl`
@@ -32,9 +32,14 @@ https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&o.<
   - The title is at most 200 characters, with no control or bidirectional-override characters.
     The player shows it as text only.
   - Unknown or repeated keys are refused. A player refuses the whole link then, so a page adds a key only
-    for a player that reads it (`avatars` below).
+    for a player that reads it (`avatars` and `share` below).
 - **`avatars`:** optional, the URL of the log's supplemental avatar data (see "Supplemental avatar data", "By
   link").
+- **`share`:** optional, the page where people see this log, on one of `sources`, without credentials or a
+  fragment; any other is dropped. The player's "Copy link" then gives `playerShareUrl(share, options)`: that
+  page's address with the view's options in its fragment (`https://site.example/github/owner/repo#seconds-per-day=1`),
+  instead of the player's own long link. The page reads them and hands them back as `options`. The player opens
+  nothing from it. A player without it (0.2.0-beta.5 and earlier) refuses the whole link.
 
 ## Log bytes by postMessage
 

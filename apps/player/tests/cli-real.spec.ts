@@ -11,11 +11,11 @@
 //   E2E_CLI=1 pnpm -C apps/player exec playwright test tests/cli-real.spec.ts
 
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.skip(process.env.E2E_CLI !== '1', 'set E2E_CLI=1 after scripts/build-cli.sh --pack');
 
@@ -76,7 +76,60 @@ function waitForLink(child: ChildProcessWithoutNullStreams, output: { text: stri
   });
 }
 
-test('npx gource-online plays the checkout in the real engine, on its own origin only', async ({ page }) => {
+/** The agent's browser steps in a release build. No recorder hooks, picker stubs or synthetic download. */
+async function downloadRecording(page: Page, link: string): Promise<void> {
+  const url = new URL(link);
+  // Use the actual skill's request, shortened to keep this release test small.
+  const skill = readFileSync(new URL('../../../skills/gource-online/SKILL.md', import.meta.url), 'utf8');
+  const query = skill.match(/\x60(\?record=1[^\x60]+)\x60/)?.[1];
+  if (!query) throw new Error('Missing recording query in the agent skill');
+  url.search = query;
+  url.searchParams.set('record-length', '2');
+  url.searchParams.set('record-max-seconds', '2');
+  const files: string[] = [];
+  page.on('download', (download) => files.push(download.suggestedFilename()));
+  await page.goto(url.href);
+  const dialog = page.getByRole('dialog', { name: 'Record video' });
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  expect(new URL(page.url()).searchParams.has('record-download')).toBe(false);
+  await expect(dialog.getByRole('radio', { name: 'Whole history' })).toBeChecked();
+  await expect(dialog.getByLabel('Seconds', { exact: true })).toHaveValue('2');
+  await expect(dialog.locator('.rec-encoder')).toContainText('H.264', { timeout: 30_000 });
+  await dialog.getByRole('button', { name: 'Record…', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Confirm recording' });
+  await expect(confirm).toContainText('Browser download');
+  expect(files).toEqual([]);
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 90_000 }),
+    confirm.getByRole('button', { name: 'Start recording' }).click(),
+  ]);
+  await expect(page.getByRole('heading', { name: 'Video ready' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Download video' })).toBeVisible();
+  await expect(page.locator('.rec-caution')).toHaveCount(0);
+  expect(files).toEqual([expect.stringMatching(/^[a-zA-Z0-9._-]+_1280x720_30fps_\d{4}-\d{2}-\d{2}\.mp4$/)]);
+  const path = test.info().outputPath('recording.mp4');
+  await download.saveAs(path);
+  const bytes = readFileSync(path);
+  expect(bytes.subarray(4, 8).toString()).toBe('ftyp');
+  const decoded = await page.evaluate(async (encoded) => {
+    const video = document.createElement('video');
+    const data = Uint8Array.from(atob(encoded), (b) => b.charCodeAt(0));
+    const src = URL.createObjectURL(new Blob([data], { type: 'video/mp4' }));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        video.onloadeddata = () => resolve();
+        video.onerror = () => reject(new Error(video.error?.message ?? 'Cannot decode the saved MP4'));
+        video.src = src;
+      });
+      return [video.videoWidth, video.videoHeight, video.duration];
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  }, bytes.toString('base64'));
+  expect(decoded).toEqual([1280, 720, 2]);
+}
+
+test('npx gource-online plays and records the checkout in the real engine, on its own origin only', async ({ page }) => {
   test.setTimeout(240_000);
   const repo = makeRepo();
   // Its own process group, so Ctrl+C reaches npx and the command together, as in a terminal.
@@ -110,6 +163,7 @@ test('npx gource-online plays the checkout in the real engine, on its own origin
     expect(output.text).toContain('Public repositories and sign-in features: https://gource.online');
     await page.waitForTimeout(2000);
     await page.screenshot({ path: test.info().outputPath('cli-viewer.png') });
+    await downloadRecording(page, link);
     expect(elsewhere).toEqual([]);
 
     // The history is not readable without the per-run token.

@@ -23,6 +23,7 @@ use gource_core::view::{FontRole, LabelAnchor, LabelView, SceneView, project_wit
 
 use crate::agent_key;
 use crate::avatar;
+use crate::brand;
 use crate::deco::{self, DecoCtx};
 use crate::emit::{DEFAULT_TEXCOORD, bloom_quad, push_command, quad, quads_in, vertex};
 use crate::key::FileKey;
@@ -560,7 +561,7 @@ impl FrameBuilder {
     }
 
     /// The 2D overlay after the scene: splash, date, title, file key, text
-    /// box, message.
+    /// box, message, a recording's branding.
     fn hud(&mut self, ctx: &Ctx, glyphs: &mut dyn GlyphSource, dt: f32, frame: &mut Frame) {
         let view = ctx.view;
         let hud = &view.hud;
@@ -857,6 +858,27 @@ impl FrameBuilder {
             );
             let r = m.range(&frame.text);
             ctx.text_command(frame, r, 0.0);
+        }
+
+        // A recording's branding, above everything: the watermark, then the
+        // card over it (`brand.rs`).
+        if let Some(b) = hud.brand.as_ref() {
+            if b.watermark {
+                let m = Mark::at(&frame.text);
+                brand::watermark(glyphs, scale, ctx.display, &mut frame.text);
+                let r = m.range(&frame.text);
+                ctx.text_command(frame, r, 0.0);
+            }
+            if b.card_alpha > 0.0 {
+                let qm = Mark::at(&frame.quads);
+                brand::card_background(b, scale, ctx.display, &mut frame.quads);
+                let qr = qm.range(&frame.quads);
+                ctx.hud_quads_command(frame, qr);
+                let tm = Mark::at(&frame.text);
+                brand::card_text(view, b, glyphs, scale, ctx.display, &mut frame.text);
+                let tr = tm.range(&frame.text);
+                ctx.text_command(frame, tr, 0.0);
+            }
         }
     }
 }

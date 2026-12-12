@@ -173,7 +173,8 @@ export async function startOrigins(): Promise<{
     }
   });
   dir = mkdtempSync(join(tmpdir(), 'gource-player-'));
-  execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', dir, '--emptyOutDir'], {
+  // Parallel Playwright workers each build into their own temporary output directory.
+  execFileSync('pnpm', ['exec', 'vite', 'build', '--bypass-lock', '--outDir', dir, '--emptyOutDir'], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     // VITE_E2E_HOOKS: the recording's test hooks (?mock-record=1).
     env: { ...process.env, GOURCE_PLAYER_SENDERS: `${o.sender} ${o.sender2}`, GOURCE_PLAYER_SOURCES: o.logs, GOURCE_PLAYER_TEST_BUILD: '1', VITE_E2E_HOOKS: '1' },

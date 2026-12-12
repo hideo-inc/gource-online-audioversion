@@ -70,3 +70,20 @@ test('size and viewport buckets', () => {
   expect(viewportBucket(1199, 1300)).toBe('<1200');
   expect(viewportBucket(2560, 1440)).toBe('>=1200');
 });
+
+test('recording_finished keeps a boolean branding and drops anything else', () => {
+  expect(ANALYTICS_EVENTS.recording_finished.branding).toBe('boolean');
+  const out = sanitizeBatch({
+    id: ID,
+    events: [
+      { event: 'recording_finished', ts: 1, props: { resolution: '1080x1920', fps: 30, duration_s: 15, branding: false } },
+      { event: 'recording_finished', ts: 2, props: { resolution: '1920x1080', branding: 'off' } },
+      { event: 'recording_started', ts: 3, props: { resolution: '1920x1080', branding: true } },
+    ],
+  });
+  expect(out?.events.map((e) => e.props)).toEqual([
+    { resolution: '1080x1920', fps: 30, duration_s: 15, branding: false },
+    { resolution: '1920x1080' },
+    { resolution: '1920x1080' },
+  ]);
+});

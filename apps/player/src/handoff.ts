@@ -33,6 +33,10 @@ export interface PlayerLog {
    * the log plays and kept in `avatars`, so a retry neither fetches nor waits again.
    */
   avatarData?: string;
+  /** For a log by URL: the page "Copy link" gives the address of, from the link's `share`. */
+  share?: string;
+  /** The sender says the log holds only the most recent part of the history (`partial`). */
+  partial?: boolean;
 }
 
 /**
@@ -75,12 +79,14 @@ export function urlHandoff(location: Location, config: PlayerConfig): Handoff | 
         ...(handoff.title === undefined ? {} : { title: handoff.title }),
         options: handoff.options,
         ...(handoff.avatars === undefined ? {} : { avatarData: handoff.avatars }),
+        ...(handoff.share === undefined ? {} : { share: handoff.share }),
+        ...(handoff.partial ? { partial: true } : {}),
       },
     };
   } catch {
     return {
       kind: 'failed',
-      message: 'This player link is not valid: the log must come from an allowed origin, and the link must have only src, title, avatars and o.<option> values.',
+      message: 'This player link is not valid: the log must come from an allowed origin, and the link must have only src, title, avatars, share, partial and o.<option> values.',
     };
   }
 }
@@ -164,6 +170,7 @@ export function messageHandoff(win: Window, sender: Window, config: PlayerConfig
           ...(outcome.title === undefined ? {} : { title: outcome.title }),
           options: outcome.options,
           ...(avatars ? { avatars } : {}),
+          ...(outcome.partial ? { partial: true } : {}),
         },
       });
     }

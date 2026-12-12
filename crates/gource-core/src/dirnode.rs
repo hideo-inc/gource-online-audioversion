@@ -371,14 +371,19 @@ impl DirTree {
         for i in 0..self.dirs[d].children.len() {
             self.refresh_dir(self.dirs[d].children[i], new);
         }
+        *new += usize::from(self.refresh_dir_node(d));
+    }
+
+    /// The non-recursive bulk refresh, also used by sliced recording preparation.
+    pub(crate) fn refresh_dir_node(&mut self, d: DirId) -> bool {
         self.calc_radius(d);
         self.update_file_positions(d);
         let node = &mut self.dirs[d];
         if node.visible && node.no_dirs() && node.no_files() {
             node.visible = false;
         }
-        if node.parent.is_some() && !node.position_initialized {
-            *new += 1;
+        let new = node.parent.is_some() && !node.position_initialized;
+        if new {
             // no name and no glow, as of a directory that just changed
             node.since_node_visible = LONG_AGO;
             node.since_last_file_change = LONG_AGO;
@@ -387,6 +392,7 @@ impl DirTree {
         // the glow of changes made elsewhere in the run ends; names fade
         node.since_last_node_change = cpp_max(node.since_last_node_change, GLOW_SECONDS);
         self.calc_colour(d);
+        new
     }
 
     /// One layout tick: the directories make room for each other. Files keep
@@ -404,7 +410,7 @@ impl DirTree {
     }
 
     /// The movement part of [`DirTree::dir_logic`].
-    fn place_dir(&mut self, d: DirId, dt: f32, elasticity: f32) {
+    pub(crate) fn place_dir(&mut self, d: DirId, dt: f32, elasticity: f32) {
         self.move_dir(d, dt, elasticity);
         self.update_spline_point(d, dt);
 
@@ -991,7 +997,11 @@ impl DirTree {
             let child = self.dirs[d].children[i];
             self.apply_forces(child, quadtree);
         }
+        self.apply_forces_node(d, quadtree);
+    }
 
+    /// One directory's force pass, preserving the recursive walk's float/RNG order.
+    pub(crate) fn apply_forces_node(&mut self, d: DirId, quadtree: &QuadTree<DirId>) {
         let Some(parent) = self.dirs[d].parent else {
             return;
         };

@@ -44,6 +44,7 @@ export const SINK_HIGH_WATER = 8 << 20;
 export const SINK_LOW_WATER = 2 << 20;
 export const PROGRESS_MS = 250;
 export const THUMB_MS = 500;
+const PREPARE_MS = 8;
 
 export type RunState = 'starting' | 'running' | 'paused' | 'stopping' | 'done' | 'failed' | 'cancelled';
 
@@ -110,7 +111,7 @@ export class Recording {
   error: WasmError | null = null;
   /** The error happened after frames were encoded, so "Stop and save" can keep them. */
   canSave = false;
-  readonly timing = { step: 0, capture: 0, wait: 0, mux: 0, sink: 0, finish: 0, total: 0 };
+  readonly timing = { prepare: 0, prepareSlices: 0, prepareMaxMs: 0, step: 0, capture: 0, wait: 0, mux: 0, sink: 0, finish: 0, total: 0 };
   readonly hashes: string[] = [];
   readonly captured = new Map<number, ImageData>();
   /** Largest channel difference between the canvas and its VideoFrame, per captured frame. */
@@ -133,6 +134,7 @@ export class Recording {
   private lastProgress = 0;
   private eta: number | null = null;
   private etaAt = 0;
+  private preparing = false;
 
   constructor(o: RecordingOptions) {
     this.o = o;
@@ -233,7 +235,7 @@ export class Recording {
 
   /** Pause the loop (the cancel choice is open). */
   pause(): void {
-    if (this.gate || this.state !== 'running') return;
+    if (this.gate || (this.state !== 'running' && this.state !== 'starting')) return;
     this.gate = new Promise((resolve) => (this.openGate = resolve));
     this.setState('paused');
   }
@@ -244,14 +246,15 @@ export class Recording {
     this.gate = null;
     this.openGate = null;
     if (open) {
-      this.setState('running');
+      this.setState(this.preparing ? 'starting' : 'running');
       open();
     }
   }
 
   /** "Stop and save" (finalises the frames so far) or "Discard". */
   requestStop(reason: 'save' | 'discard'): void {
-    this.stop ??= reason;
+    // There is no playable file to save while the opening scene is preparing.
+    this.stop ??= reason === 'save' && this.frames === 0 ? 'discard' : reason;
     this.wakeLoop();
     this.resume();
   }
@@ -270,6 +273,24 @@ export class Recording {
     }
     this.rec.begin_recording();
     this.startedAt = performance.now();
+    this.preparing = true;
+    this.setState('starting');
+    while (this.stop === null) {
+      const t = performance.now();
+      const ready = this.rec.prepare_for(PREPARE_MS);
+      const elapsed = performance.now() - t;
+      this.timing.prepare += elapsed;
+      this.timing.prepareSlices++;
+      this.timing.prepareMaxMs = Math.max(this.timing.prepareMaxMs, elapsed);
+      if (ready) break;
+      await macrotask();
+      if (this.gate) await this.gate;
+    }
+    this.preparing = false;
+    if (this.stop !== null) {
+      this.timing.total = performance.now() - this.startedAt;
+      return this.stop;
+    }
     this.setState('running');
     const reason = await this.loop();
     this.timing.total = performance.now() - this.startedAt;
