@@ -480,7 +480,11 @@ test('a history that stops loading leaves a clear state and a retry', async ({ p
     await expect(page.locator('.mini-progress')).toBeHidden();
     await expect(page.locator('.history-incomplete')).toContainText('History incomplete');
     await expect(page.locator('.seek')).toBeDisabled();
-    await expect(page.locator('.seek')).toHaveAttribute('title', /did not load completely/);
+    await expect(page.locator('.seek')).toHaveAttribute('data-tip', /did not load completely/);
+    // A disabled bar says why on hover, from around it (Safari sends a disabled control no pointer events).
+    await page.locator('.seek-wrap').hover();
+    await expect(page.locator('.ui-tip:not(.ui-tip-status)')).toHaveText(/did not load completely/);
+    await expect(page.locator('.seek')).toHaveAccessibleDescription(/did not load completely/);
     // Dismissing the banner keeps the note.
     await banner.getByRole('button', { name: 'Dismiss' }).click();
     await expect(page.locator('.history-incomplete')).toBeVisible();

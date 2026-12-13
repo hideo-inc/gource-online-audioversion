@@ -50,19 +50,21 @@ test('the picker sets every style option, shows Custom after a change, and Defau
     ['time-scale', '0.5'],
     ['disable-auto-rotate', 'true'],
     ['max-user-speed', '250'],
-    ['hide', 'filenames,progress'],
+    ['hide', 'filenames'],
   ]);
   await expect(style.locator('.style-intent')).toHaveText('Slow and quiet, for a background or a long watch.');
-  // The controls, the speed menu, the seek bar (Gource's progress bar), the link and the stored choice follow.
+  // The controls, the speed menu, the link and the stored choice follow. The seek bar (Gource's progress bar) stays:
+  // no style hides it (cloud #334).
   await expect(page.locator('[data-option="bloom-intensity"]')).toHaveValue('0.3');
   await expect(page.locator('[data-hide="filenames"]')).toBeChecked();
   await expect(page.locator('select.speed')).toHaveValue('slow');
-  await expect(page.locator('.seek-wrap')).toHaveClass(/is-concealed/);
+  await expect(page.locator('.seek-wrap')).not.toHaveClass(/is-concealed/);
+  await expect(page.locator('[data-hide="progress"]')).not.toBeChecked();
   // No style hides the mouse pointer.
   await expect(page.locator('[data-hide="mouse"]')).not.toBeChecked();
   await expect(page.locator('.gource-canvas')).not.toHaveClass(/hide-cursor/);
   await expect.poll(() => link(page).get('o.time-scale')).toBe('0.5');
-  expect(link(page).get('o.hide')).toBe('filenames,progress');
+  expect(link(page).get('o.hide')).toBe('filenames');
   expect(await stored(page)).toBe('calm');
 
   // Any option a style sets, changed: Custom, a state and not a choice.
@@ -123,7 +125,7 @@ test('a style leaves the title, filters, the colour seed, pull requests, AI styl
     ['background-colour', '000000'],
     ['bloom-intensity', '1.5'],
     ['elasticity', '0.5'],
-    ['hide', 'date,usernames,filenames,dirnames,progress,bloom,pull-requests,decorations,avatars'],
+    ['hide', 'date,usernames,filenames,dirnames,bloom,pull-requests,decorations,avatars'],
   ]);
   expect((await engineCalls(page, 'restart')).length).toBe(restarts);
   await expect(page.locator('[data-hide="bloom"]')).toBeChecked();
@@ -152,7 +154,7 @@ test('the mouse is the viewer\'s: no style hides it, and one the viewer hid stay
   await openViewer(page, { hide: 'mouse' });
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
     ['time-scale', '0.5'],
-    ['hide', 'filenames,progress,mouse'],
+    ['hide', 'filenames,mouse'],
   ]));
   const style = await openStyles(page);
   await expect(choice(style, 'Calm')).toBeChecked();
@@ -187,6 +189,32 @@ test('a link made while Calm hid the mouse opens in Calm with the mouse still hi
   await expect(page.locator('.gource-canvas')).not.toHaveClass(/hide-cursor/);
   await expect(choice(style, 'Calm')).toBeChecked();
   await expect.poll(() => link(page).get('o.hide')).toBe('filenames,progress');
+});
+
+test('the seek bar stays under every style, remembered or chosen; only a link\'s own hide=progress hides it (cloud #334)', async ({ page }) => {
+  for (const name of ['Calm', 'Abstract']) {
+    await openViewer(page);
+    await choice(await openStyles(page), name).check();
+    await expect(page.locator('.seek-wrap')).not.toHaveClass(/is-concealed/);
+    // Remembered, the style comes back with the next log, and the seek bar with it, usable once the log is in.
+    await openViewer(page);
+    await expect(choice(await openStyles(page), name)).toBeChecked();
+    await expect(page.locator('.seek-wrap')).toBeVisible();
+    await expect(page.locator('.seek-wrap')).toHaveCSS('visibility', 'visible');
+    await expect(page.locator('.seek')).toBeEnabled();
+  }
+  await openViewer(page, { hide: 'progress' });
+  await expect(page.locator('.seek-wrap')).toHaveCSS('visibility', 'hidden');
+  await expect(choice(await openStyles(page), 'Abstract')).toBeChecked();
+
+  // A link made while Calm hid the progress bar opens in Calm with the bar hidden; choosing a style brings it back.
+  await openViewer(page, { 'time-scale': '0.5', 'bloom-intensity': '0.3', 'disable-auto-rotate': 'true', 'max-user-speed': '250', hide: 'filenames,progress' });
+  const style = await openStyles(page);
+  await expect(choice(style, 'Calm')).toBeChecked();
+  await expect(page.locator('.seek-wrap')).toHaveCSS('visibility', 'hidden');
+  await choice(style, 'Default').check();
+  await expect(page.locator('.seek-wrap')).toHaveCSS('visibility', 'visible');
+  await expect.poll(() => link(page).get('o.hide')).toBeNull();
 });
 
 test('the picker is a labelled group of radios that the keyboard chooses from', async ({ page }) => {
@@ -261,7 +289,7 @@ test('the remembered style opens a log that sets no style; a link with a style o
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
     ['bloom-intensity', '1.5'],
     ['background-colour', '000000'],
-    ['hide', 'date,usernames,filenames,dirnames,progress'],
+    ['hide', 'date,usernames,filenames,dirnames'],
     ['title', 'Next'],
   ]));
   const methods = (await engineCalls(page)).map((c) => c.method);
@@ -273,7 +301,7 @@ test('the remembered style opens a log that sets no style; a link with a style o
   await openViewer(page, { hide: 'avatars' });
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
     ['bloom-intensity', '1.5'],
-    ['hide', 'date,usernames,filenames,dirnames,progress,avatars'],
+    ['hide', 'date,usernames,filenames,dirnames,avatars'],
   ]));
   await expect(choice(await openStyles(page), 'Abstract')).toBeChecked();
 
@@ -309,7 +337,7 @@ test('?preset= opens a link in that style, whose link then holds the options; an
   await openViewer(page, { hide: 'avatars' }, 'mock=1&preset=calm');
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
     ['time-scale', '0.5'],
-    ['hide', 'filenames,progress,avatars'],
+    ['hide', 'filenames,avatars'],
   ]));
   await expect(choice(await openStyles(page), 'Calm')).toBeChecked();
 

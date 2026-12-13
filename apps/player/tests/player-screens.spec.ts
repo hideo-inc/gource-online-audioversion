@@ -50,6 +50,8 @@ test('with a page to share, Copy link gives that page with the view\'s options, 
   await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/screens.log`, title: 'Linked', share, 'o.time-scale': '2' })}`);
   await expectState(page, 'playing');
   expect(await copy()).toBe(`${share}#time-scale=2`);
+  // The button says so where it is, and a screen reader hears it (cloud #334).
+  await expect(page.getByRole('status').filter({ hasText: 'Link copied' })).toBeVisible();
   await page.locator('select.speed').selectOption('normal');
   await expect.poll(() => new URL(page.url()).hash).not.toContain('time-scale');
   expect(await copy()).toBe(share);

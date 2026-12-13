@@ -19,6 +19,7 @@ import {
   styleState,
   styleValue,
   withStyleHide,
+  chosenStyleHide,
   type StylePreset,
 } from '../../src/style-presets';
 
@@ -124,7 +125,8 @@ test('the values show Default, a style, or Custom once anything a style sets dif
   ]);
   expect(styleState(calm)).toBe('calm');
   expect(styleState(new Map([...calm, ['bloom-intensity', '0.35']]))).toBe('custom');
-  expect(styleState(new Map([...calm, ['hide', 'filenames']]))).toBe('custom');
+  expect(styleState(new Map([...calm, ['hide', 'date,filenames']]))).toBe('custom');
+  expect(styleState(new Map([...calm, ['hide', '']]))).toBe('custom');
   expect(styleState(new Map([['user-scale', '2']]))).toBe('custom');
   // The speed is no part of the look: played faster, or at the speed Calm once had, it is Calm still.
   expect(styleState(new Map([...calm, ['time-scale', '2']]))).toBe('calm');
@@ -137,14 +139,17 @@ test('the values show Default, a style, or Custom once anything a style sets dif
   // Hidden bloom and custom avatars are the viewer's, whatever the style.
   expect(styleState(new Map([['hide', 'bloom,avatars']]))).toBe('default');
   expect(styleState(new Map([...Object.entries(preset('abstract').options), ['hide', 'date,usernames,filenames,dirnames,progress,bloom,avatars']]))).toBe('abstract');
-  // So is a hidden mouse, and the progress bar Gource hides with it, whatever the style says of it.
+  // So are a hidden mouse and a hidden progress bar (the seek bar; cloud #334), whatever the style.
   expect(styleState(new Map([['hide', 'mouse']]))).toBe('default');
+  expect(styleState(new Map([['hide', 'progress']]))).toBe('default');
   expect(styleState(new Map([['hide', 'progress,mouse']]))).toBe('default');
   expect(styleState(new Map([...Object.entries(preset('clear').options), ['hide', 'progress,mouse']]))).toBe('clear');
   expect(styleState(new Map([...calm, ['hide', 'mouse,progress,filenames']]))).toBe('calm');
   expect(styleState(new Map([...calm, ['hide', 'filenames,mouse']]))).toBe('calm');
+  expect(styleState(new Map([...calm, ['hide', 'filenames']]))).toBe('calm');
   expect(styleState(new Map([...calm, ['hide', 'progress,mouse']]))).toBe('custom');
-  // Links made while Calm and Abstract hid the mouse show their style, and the mouse stays hidden as the viewer's own.
+  // Links made while Calm and Abstract hid the progress bar or the mouse show their style, and what they hid stays
+  // hidden as the viewer's own.
   expect(styleState(new Map([...calm, ['hide', 'filenames,progress,mouse']]))).toBe('calm');
   expect(styleState(new Map([...Object.entries(preset('abstract').options), ['hide', 'date,usernames,filenames,dirnames,progress,mouse']]))).toBe('abstract');
   // An explicit default, the automatic font scale and Gource's flag syntax are what they mean.
@@ -153,17 +158,27 @@ test('the values show Default, a style, or Custom once anything a style sets dif
 });
 
 test('hide: a style sets its elements and keeps the viewer\'s others', () => {
-  expect(withStyleHide('date,pull-requests,decorations,avatars', 'filenames,progress')).toBe('filenames,progress,pull-requests,decorations,avatars');
+  expect(withStyleHide('date,pull-requests,decorations,avatars', 'filenames')).toBe('filenames,pull-requests,decorations,avatars');
   // Hidden bloom stays hidden under Abstract's strong bloom; so do hidden users, files, the tree and the root.
-  expect(withStyleHide('bloom,avatars', 'date,usernames,filenames,dirnames,progress')).toBe('date,usernames,filenames,dirnames,progress,bloom,avatars');
-  // A hidden mouse is the viewer's: choosing a style, or Default, never shows nor hides it.
-  expect(withStyleHide('', 'filenames,progress')).toBe('filenames,progress');
-  expect(withStyleHide('progress,mouse', '')).toBe('mouse');
-  expect(withStyleHide('progress,mouse', 'filenames,progress')).toBe('filenames,progress,mouse');
-  expect(withStyleHide('filenames,progress,mouse', 'date,usernames,filenames,dirnames,progress')).toBe('date,usernames,filenames,dirnames,progress,mouse');
+  expect(withStyleHide('bloom,avatars', 'date,usernames,filenames,dirnames')).toBe('date,usernames,filenames,dirnames,bloom,avatars');
+  // A hidden mouse or progress bar is the viewer's: choosing a style, or Default, never shows nor hides it, and a style
+  // that once hid the progress bar (Calm, Abstract before cloud #334) no longer does.
+  expect(withStyleHide('', 'filenames')).toBe('filenames');
+  expect(withStyleHide('', 'filenames,progress')).toBe('filenames');
+  expect(withStyleHide('progress', '')).toBe('progress');
+  expect(withStyleHide('progress,mouse', '')).toBe('progress,mouse');
+  expect(withStyleHide('progress,mouse', 'filenames')).toBe('filenames,progress,mouse');
+  expect(withStyleHide('filenames,progress,mouse', 'date,usernames,filenames,dirnames')).toBe('date,usernames,filenames,dirnames,progress,mouse');
   expect(withStyleHide('users,files,tree,root,date', '')).toBe('users,tree,files,root');
   expect(withStyleHide('date,filenames', '')).toBe('');
   expect(withStyleHide('', 'date')).toBe('date');
+});
+
+test('choosing a style shows the progress bar again, unless the mouse is hidden (Gource hides it with the mouse)', () => {
+  expect(chosenStyleHide('filenames,progress', '')).toBe('');
+  expect(chosenStyleHide('date,usernames,filenames,dirnames,progress', 'filenames')).toBe('filenames');
+  expect(chosenStyleHide('progress,avatars', 'date')).toBe('date,avatars');
+  expect(chosenStyleHide('filenames,progress,mouse', '')).toBe('progress,mouse');
 });
 
 test('options set a style when they set a style option, or hide a style element', () => {
@@ -173,10 +188,10 @@ test('options set a style when they set a style option, or hide a style element'
   expect(setsStyle({ hide: 'date' })).toBe(true);
   expect(setsStyle({ hide: 'avatars' })).toBe(false);
   expect(setsStyle({ hide: 'bloom' })).toBe(false);
-  // The mouse, and the progress bar Gource hides with it, are the viewer's.
+  // The mouse and the progress bar are the viewer's.
   expect(setsStyle({ hide: 'mouse' })).toBe(false);
   expect(setsStyle({ hide: 'progress,mouse' })).toBe(false);
-  expect(setsStyle({ hide: 'progress' })).toBe(true);
+  expect(setsStyle({ hide: 'progress' })).toBe(false);
   expect(setsStyle({ hide: 'filenames,progress,mouse' })).toBe(true);
 });
 
@@ -187,7 +202,7 @@ test('start options: the link\'s style under its options, else the remembered on
     'bloom-intensity': '1',
     'disable-auto-rotate': 'true',
     'max-user-speed': '250',
-    hide: 'filenames,progress',
+    hide: 'filenames',
   });
   // A link's speed is all of its speed, not half of it in Calm.
   expect(styleStartOptions({ 'seconds-per-day': '3' }, 'calm', null)).toMatchObject({ 'seconds-per-day': '3', 'bloom-intensity': '0.3' });
@@ -201,7 +216,7 @@ test('start options: the link\'s style under its options, else the remembered on
   expect(styleStartOptions({ title: 'x', 'file-filter': 'a' }, null, 'abstract')).toEqual({
     title: 'x',
     'file-filter': 'a',
-    hide: 'date,usernames,filenames,dirnames,progress',
+    hide: 'date,usernames,filenames,dirnames',
     'bloom-intensity': '1.5',
     elasticity: '0.5',
     'background-colour': '000000',
@@ -210,18 +225,24 @@ test('start options: the link\'s style under its options, else the remembered on
   expect(styleStartOptions({}, null, 'clear')).not.toHaveProperty('camera-mode');
   // A hide of only elements a style leaves alone is no style: the style's elements join it, the link's style or the
   // remembered one.
-  expect(styleStartOptions({ hide: 'decorations' }, null, 'calm').hide).toBe('filenames,progress,decorations');
+  expect(styleStartOptions({ hide: 'decorations' }, null, 'calm').hide).toBe('filenames,decorations');
   expect(styleStartOptions({ hide: 'avatars' }, null, 'abstract')).toEqual({
-    hide: 'date,usernames,filenames,dirnames,progress,avatars',
+    hide: 'date,usernames,filenames,dirnames,avatars',
     'bloom-intensity': '1.5',
     elasticity: '0.5',
     'background-colour': '000000',
   });
-  expect(styleStartOptions({ hide: 'avatars' }, 'calm', null).hide).toBe('filenames,progress,avatars');
-  expect(styleStartOptions({ hide: 'bloom' }, 'abstract', null).hide).toBe('date,usernames,filenames,dirnames,progress,bloom');
-  // No style hides the mouse; a link's own hidden mouse stays hidden under the link's style or the remembered one.
-  for (const p of STYLE_PRESETS) expect(styleStartOptions({}, p.id, null).hide ?? '', p.id).not.toContain('mouse');
-  expect(styleStartOptions({ hide: 'mouse' }, 'calm', null).hide).toBe('filenames,progress,mouse');
+  expect(styleStartOptions({ hide: 'avatars' }, 'calm', null).hide).toBe('filenames,avatars');
+  expect(styleStartOptions({ hide: 'bloom' }, 'abstract', null).hide).toBe('date,usernames,filenames,dirnames,bloom');
+  // No style hides the mouse or the progress bar (the page's seek bar; cloud #334), remembered or named by a link; a
+  // link's own hidden mouse or progress bar stays hidden under the link's style or the remembered one.
+  for (const p of STYLE_PRESETS) {
+    expect(styleStartOptions({}, p.id, null).hide ?? '', p.id).not.toContain('mouse');
+    expect(styleStartOptions({}, p.id, null).hide ?? '', p.id).not.toContain('progress');
+    expect(styleStartOptions({}, null, p.id).hide ?? '', p.id).not.toContain('progress');
+  }
+  expect(styleStartOptions({ hide: 'mouse' }, 'calm', null).hide).toBe('filenames,mouse');
+  expect(styleStartOptions({ hide: 'progress' }, 'calm', null).hide).toBe('filenames,progress');
   expect(styleStartOptions({ hide: 'progress,mouse' }, null, 'abstract').hide).toBe('date,usernames,filenames,dirnames,progress,mouse');
   expect(styleStartOptions({ hide: 'mouse' }, null, 'clear').hide).toBe('mouse');
   // A link made while Calm hid the mouse: its own style, its hidden mouse with it.
