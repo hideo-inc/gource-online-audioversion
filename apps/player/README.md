@@ -136,15 +136,18 @@ from the current position.
 The settings panel opens with a style picker (`src/style-presets.ts`, #183): Default (Gource's own look), Calm, Clear
 and Abstract, and Custom once anything a style sets has changed. A style replaces the viewer's look settings: it sets
 every look, playback and label option (colours, sizes, speeds), its own value or Gource's default, so it looks the
-same whatever was set before. Of `hide`, it sets only the date, the labels and the progress bar; the mouse, bloom,
+same whatever was set before. Of `hide`, it sets only the date and the labels; the progress bar, the mouse, bloom,
 users, files, the tree, the root, pull requests, AI decorations and custom avatars stay as the viewer set them, and so do avatar faces. It
 never touches filters, the title, the colour seed, the file limit or the end of the run, and never re-simulates. The
 speed it sets (Calm is Slow, the others Normal) is no part of the look: at another speed the style is still that style,
-and a link's own speed replaces the style's. Calm
-and Abstract hide `progress`: the seek bar goes, and so does seeking (Gource does not seek with `hide=progress`). No
-style hides the mouse pointer: a viewer would not expect it gone. A mouse the viewer hides stays hidden whatever the
-style, and so does the progress bar Gource hides with it, which then counts for no style; a link made while Calm and
-Abstract still hid the mouse opens in its style with the mouse hidden, the viewer's to show again. Clear's font scale
+and a link's own speed replaces the style's. No
+style hides the progress bar, which is the page's seek bar: Gource does not seek with `hide=progress`, and a viewer who
+chose a quiet style still needs to find their place (cloud #334; Calm and Abstract hid it before, and their remembered
+choice took the seek bar from every log after). A link's own `hide=progress` still hides it, until the viewer chooses a
+style, which shows the bar again (unless the mouse is hidden: Gource hides the bar with it). No style hides the mouse
+pointer either: a viewer would not expect it gone. A mouse the viewer hides stays hidden whatever the style; a progress
+bar the viewer or a link hid stays hidden until a style is chosen. Neither counts for any style; a link made while Calm and Abstract still hid them opens in its style with them
+hidden, the viewer's to show again. Clear's font scale
 is a fixed 1.2: on a canvas at least 1600 device pixels tall at a device pixel ratio of 1, Gource's automatic scale is
 2 or more, so Clear's labels are smaller there than Default's.
 

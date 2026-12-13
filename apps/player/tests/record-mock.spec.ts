@@ -95,7 +95,7 @@ test('T-1: Record waits for the full history and needs the real engine', async (
     await expect(page.locator('[data-screen="viewer"]')).toBeVisible({ timeout: 15_000 });
     const btn = page.locator('.record-btn');
     await expect(btn).toHaveAttribute('aria-disabled', 'true');
-    await expect(btn).toHaveAttribute('title', 'Waiting for the full history');
+    await expect(btn).toHaveAttribute('data-tip', 'Waiting for the full history');
     // locator.click() intentionally waits for aria-disabled to become false.
     // Here we need a genuine user attempt *while* it is disabled, not a
     // forced locator action or an untrusted dispatched DOM event.
@@ -112,14 +112,14 @@ test('T-1: Record waits for the full history and needs the real engine', async (
     if (!pending) throw new Error('the partial log must be established before EOF is released');
     pending.end(SMALL_LOG.slice(split));
     await expect(btn).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
-    await expect(btn).toHaveAttribute('title', 'Record video (Alt+R)');
+    await expect(btn).toHaveAttribute('data-tip', 'Record video (Alt+R)');
     await btn.click();
     await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible();
 
     // The mock engine alone (no test mode) cannot record.
     await page.goto(playing(LOG));
     await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
-    await expect(btn).toHaveAttribute('title', /needs the real engine/);
+    await expect(btn).toHaveAttribute('data-tip', /needs the real engine/);
     await expect(btn).toHaveAttribute('aria-disabled', 'true');
   } finally {
     log.closeAllConnections();
@@ -134,7 +134,7 @@ test('T-1: no VideoEncoder disables Record by feature detection', async ({ page 
   await page.goto(playing(LOG, {}, RECORDING));
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.locator('.record-btn')).toHaveAttribute('title', /cannot encode video here/);
+  await expect(page.locator('.record-btn')).toHaveAttribute('data-tip', /cannot encode video here/);
 });
 
 test('T-24 and T-31: Alt+R, labels, focus trap, Esc, camera note; the engine never sees the key', async ({ page }) => {

@@ -5,8 +5,10 @@
 // options are the look, playback and label options, but not those about the history's content (the colour seed, user
 // names, the file limit), what happens at the end, the title, pull requests or AI styling; of `hide`, only the elements
 // the styles show or hide (STYLE_HIDE_ELEMENTS). No style hides the mouse pointer: a viewer who did not hide it would
-// not expect it gone, so it is the viewer's own choice, as are hover and selection, which go with it. The panel and the
-// record dialog offer the same styles from here.
+// not expect it gone, so it is the viewer's own choice, as are hover and selection, which go with it. Nor does any
+// style hide the progress bar, which is the page's seek bar (and in Gource without it there is no seeking): a viewer who
+// chose a quiet style still needs to find their place (cloud #334). A link's own `hide=progress` still hides it. The
+// panel and the record dialog offer the same styles from here.
 //
 // The viewer's last choice is kept with the saved settings. A link's `?preset=` names a style for the log it opens; a
 // link or a page that sets a style option of its own shows its own style, and the remembered one stays out of it.
@@ -39,7 +41,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       'bloom-intensity': '0.3',
       'disable-auto-rotate': 'true',
       'max-user-speed': '250',
-      hide: 'filenames,progress',
+      hide: 'filenames',
     },
   },
   {
@@ -61,7 +63,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
     label: 'Abstract',
     intent: 'Shape and motion only, no text.',
     options: {
-      hide: 'date,usernames,filenames,dirnames,progress',
+      hide: 'date,usernames,filenames,dirnames',
       // Strong, at twice Gource's intensity. Its size stays Gource's: a wider bloom (bloom-multiplier 1.5) turned a
       // busy part of a large repository's tree into one white blur, the shape this style is for gone.
       'bloom-intensity': '1.5',
@@ -104,11 +106,11 @@ export const STYLE_OPTIONS: readonly string[] = OPTION_DEFS.filter(
 ).map((d) => d.name);
 
 /**
- * The `hide` elements a style sets, in Gource's order: the date, the labels and the progress bar, those the styles show
- * or hide. Everything else a viewer hides stays their choice: users, files, the tree, the mouse, the root, bloom
+ * The `hide` elements a style sets, in Gource's order: the date and the labels, those the styles show or hide.
+ * Everything else a viewer hides stays their choice: the progress bar, users, files, the tree, the mouse, the root, bloom
  * (the flashing note's advice), pull requests, AI decorations, custom avatars (viewer#182), and any element added later.
  */
-export const STYLE_HIDE_ELEMENTS: readonly HideElement[] = ['date', 'usernames', 'filenames', 'dirnames', 'progress'];
+export const STYLE_HIDE_ELEMENTS: readonly HideElement[] = ['date', 'usernames', 'filenames', 'dirnames'];
 
 export function stylePreset(id: string | null | undefined): StylePreset | null {
   return STYLE_PRESETS.find((p) => p.id === id) ?? null;
@@ -123,36 +125,33 @@ export function styleValue(preset: StylePreset | null, name: string): string {
   return preset?.options[name] ?? OPTIONS_BY_NAME.get(name)?.default ?? '';
 }
 
-/** Whether a `hide` value hides the mouse, which in Gource hides the progress bar with it. */
-function hidesMouse(value: string): boolean {
-  return value.split(',').some((e) => e.trim() === 'mouse');
+/** The style elements of a `hide` value, in Gource's order. */
+function styleHide(value: string): string {
+  return normaliseHide(value.split(',')).filter((e) => STYLE_HIDE_ELEMENTS.includes(e)).join(',');
 }
 
-/**
- * The style elements of a `hide` value, in Gource's order. With the mouse hidden (`mouse`, the viewer's), the progress
- * bar is the mouse's, hidden whatever a style says, so it is no style element.
- */
-function styleHide(value: string, mouse = hidesMouse(value)): string {
-  return normaliseHide(value.split(','))
-    .filter((e) => STYLE_HIDE_ELEMENTS.includes(e) && !(mouse && e === 'progress'))
-    .join(',');
-}
-
-/** `hide` with its style elements from `style` and the others (pull requests, decorations) from `current`. */
+/** `hide` with its style elements from `style` and the others (the progress bar, pull requests, decorations) from `current`. */
 export function withStyleHide(current: string, style: string): string {
   const others = normaliseHide(current.split(',')).filter((e) => !STYLE_HIDE_ELEMENTS.includes(e));
   return normaliseHide([...others, ...styleHide(style).split(',')]).join(',');
 }
 
+/**
+ * `hide` once the viewer chooses a style in the panel: as `withStyleHide`, and the progress bar shown again, so choosing
+ * a style brings back a seek bar a link made while Calm or Abstract hid it (before cloud #334) still hides. Not with the
+ * mouse hidden: Gource hides the progress bar with it.
+ */
+export function chosenStyleHide(current: string, style: string): string {
+  const items = withStyleHide(current, style).split(',').filter((e) => e !== '');
+  return (items.includes('mouse') ? items : items.filter((e) => e !== 'progress')).join(',');
+}
+
 /** Gource's flag syntax: an empty value is true. */
 const TRUE = new Set(['', '1', 'true', 'yes']);
 
-/**
- * One style option's value in a form that compares: `hide` by its style elements (with the viewer's hidden mouse, not
- * the progress bar), flags and numbers by meaning.
- */
-function comparable(name: string, value: string, mouse: boolean): string {
-  if (name === 'hide') return styleHide(value, mouse);
+/** One style option's value in a form that compares: `hide` by its style elements, flags and numbers by meaning. */
+function comparable(name: string, value: string): string {
+  if (name === 'hide') return styleHide(value);
   const def = OPTIONS_BY_NAME.get(name);
   if (def?.kind === 'bool') return String(TRUE.has(value.trim().toLowerCase()));
   // An empty font scale is Gource's automatic one, its default.
@@ -162,12 +161,11 @@ function comparable(name: string, value: string, mouse: boolean): string {
 
 /** Which style the option values show: a choice, or `custom` when they match none. */
 export function styleState(values: ReadonlyMap<string, string>): StyleState {
-  const mouse = hidesMouse(values.get('hide') ?? '');
   const shows = (preset: StylePreset | null) =>
     STYLE_OPTIONS.every((name) => {
       if (SPEED_OPTIONS.has(name)) return true;
       const current = values.get(name) ?? OPTIONS_BY_NAME.get(name)?.default ?? '';
-      return comparable(name, current, mouse) === comparable(name, styleValue(preset, name), mouse);
+      return comparable(name, current) === comparable(name, styleValue(preset, name));
     });
   if (shows(null)) return 'default';
   return STYLE_PRESETS.find((p) => shows(p))?.id ?? 'custom';

@@ -141,12 +141,15 @@ test('the engine takes every built-in style, from the panel and in the record di
   };
   await choose('Abstract');
   expect([await option('bloom-intensity'), await option('background-colour'), await option('elasticity')]).toEqual(['1.5', '000000', '0.5']);
-  // No style hides the mouse.
-  expect(await option('hide')).toBe('date,usernames,filenames,dirnames,progress,bloom,avatars');
+  // No style hides the mouse, nor the progress bar, without which the engine does not seek (cloud #334).
+  expect(await option('hide')).toBe('date,usernames,filenames,dirnames,bloom,avatars');
+  await expect(page.locator('.seek')).toBeEnabled();
   await choose('Clear');
   expect([await option('font-scale'), await option('key'), await option('dir-name-depth'), await option('hide')]).toEqual(['1.2', 'true', '2', 'bloom,avatars']);
   await choose('Calm');
   expect([await option('seconds-per-day'), await option('time-scale'), await option('max-user-speed'), await option('disable-auto-rotate')]).toEqual(['auto', '0.5', '250', 'true']);
+  expect(await option('hide')).toBe('filenames,bloom,avatars');
+  await expect(page.locator('.seek')).toBeEnabled();
   await choose('Default');
   expect([await option('bloom-intensity'), await option('seconds-per-day'), await option('time-scale'), await option('hide')]).toEqual(['0.75', 'auto', '1', 'bloom,avatars']);
   // The automatic font scale again: 1 for an 800 px tall page.

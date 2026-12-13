@@ -12,6 +12,7 @@ import { OPTION_DEFS, OPTIONS_BY_NAME, RESTART_OPTIONS, isDefault, normaliseValu
 import { prRecordingLocked } from '../pr-mode';
 import { hostLabel, loadingFraction, type PlaybackState } from '../playback';
 import { ControlPanel } from '../ui/panel';
+import { installTooltips, setTip, type Tooltips } from '../ui/tooltip';
 import { AiSection } from '../ai/section';
 import { aiStartOptions, loadStoredAi, prefersReducedMotion } from '../ai/stored';
 import {
@@ -20,7 +21,7 @@ import {
   storeStyle,
   styleStartOptions,
   styleValue,
-  withStyleHide,
+  chosenStyleHide,
   type StyleChoice,
   type StylePreset,
 } from '../style-presets';
@@ -125,6 +126,8 @@ export class ViewerScreen {
   private readonly repoName: HTMLElement;
   private readonly tools: HTMLElement;
   private readonly shareBtn: HTMLButtonElement;
+  /** The toolbar's and the playback bar's tooltips, and the "Link copied" confirmation (cloud #334). */
+  private readonly tips: Tooltips;
   private readonly cleanups: Array<() => void> = [];
   /**
    * The viewer chose `decor-motion` (the link, a stored choice or the switch). Until then it follows the OS's
@@ -132,6 +135,7 @@ export class ViewerScreen {
    */
   private motionChosen: boolean;
   private statusTimer: number | undefined;
+  private copiedTimer: number | undefined;
   /** The seek bar is being dragged. */
   private seeking = false;
   /** A drag holds playback: whether it was paused before. */
@@ -167,16 +171,22 @@ export class ViewerScreen {
     this.canvas = this.view.canvas;
     this.canvas.setAttribute('aria-label', `Gource visualisation of ${opts.display}`);
     this.canvas.setAttribute('aria-describedby', 'canvas-keys');
-    // Shown while the canvas has keyboard focus: Tab belongs to Gource there.
+    // Shown while the canvas has keyboard focus: Tab belongs to Gource there. A touch screen has no such keys, so it
+    // shows what a finger does instead (viewer.css picks one by the pointer; cloud #334).
     const keysHint = h(
       'p.canvas-keys#canvas-keys',
       {},
-      h('kbd', {}, 'Tab'),
-      ' next user · ',
-      h('kbd', {}, 'Esc'),
-      ' or ',
-      h('kbd', {}, 'Shift+Tab'),
-      ' leave the visualisation',
+      h(
+        'span.canvas-keys-keyboard',
+        {},
+        h('kbd', {}, 'Tab'),
+        ' next user · ',
+        h('kbd', {}, 'Esc'),
+        ' or ',
+        h('kbd', {}, 'Shift+Tab'),
+        ' leave the visualisation',
+      ),
+      h('span.canvas-keys-touch', {}, 'Tap a user to follow them · drag to move · pinch to zoom'),
     );
 
     this.panel = new ControlPanel(
@@ -199,12 +209,12 @@ export class ViewerScreen {
       value: 0,
       disabled: true,
       'aria-label': 'Position in history',
-      title: 'Seeking unlocks once the whole history has loaded',
     });
+    setTip(this.seek, 'Seeking unlocks once the whole history has loaded');
     this.seekTip = h('span.seek-tip', { hidden: true, role: 'tooltip' });
     this.speed = h(
       'select.speed',
-      { 'aria-label': 'Speed', title: 'Speed' },
+      { 'aria-label': 'Speed', 'data-tip': 'Speed' },
       ...SPEEDS.map((s) => h('option', { value: s.id }, s.label)),
     );
     this.statusLine = h('div.status-line', { 'aria-live': 'off' });
@@ -226,7 +236,7 @@ export class ViewerScreen {
     );
     this.banner = h('div.viewer-banner', { role: 'alert', hidden: true });
 
-    this.seekWrap = h('div.seek-wrap', {}, this.seek, this.seekTip);
+    this.seekWrap = h('div.seek-wrap', { 'data-tip': 'Seeking unlocks once the whole history has loaded' }, this.seek, this.seekTip);
     const viewer = this;
     this.record = new RecordFeature({
       engine: () => this.engine,
@@ -240,12 +250,18 @@ export class ViewerScreen {
       source: opts.recordSource,
       mock: opts.mock,
     }, opts.recordParams);
-    const shareBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'Copy link to this view', title: 'Copy link', onclick: () => this.copyLink(shareBtn) }, icon('share'));
+    const shareBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'Copy link to this view', 'data-tip': 'Copy link', onclick: () => this.copyLink(shareBtn) }, icon('share'));
     this.shareBtn = shareBtn;
     shareBtn.hidden = opts.shareable === false;
     this.repoName = h('span.viewer-name', {}, opts.display);
     this.tools = h('div.viewer-tools', {}, shareBtn, this.record.button, this.debugBtn, this.panelToggle);
 
+    const playback = h(
+      'div.playback',
+      {},
+      h('div.playback-row', {}, this.playBtn, this.seekWrap, this.speed),
+      this.statusLine,
+    );
     this.el = h(
       'main.screen.screen-viewer',
       { 'data-screen': 'viewer' },
@@ -269,14 +285,12 @@ export class ViewerScreen {
       this.banner,
       this.ai.notices,
       this.record.banner,
-      h(
-        'div.playback',
-        {},
-        h('div.playback-row', {}, this.playBtn, this.seekWrap, this.speed),
-        this.statusLine,
-      ),
+      playback,
       this.panel.el,
     );
+    this.followPlaybackHeight(playback);
+    this.tips = installTooltips(this.el, '.viewer-top, .playback');
+    this.cleanups.push(() => this.tips.dispose());
 
     if (opts.about) this.panel.el.append(opts.about);
 
@@ -479,7 +493,7 @@ export class ViewerScreen {
     const before = (name: string) => this.values.get(name) ?? (name === 'font-scale' ? '' : current(name));
     const changes: Array<[string, string]> = [];
     for (const name of STYLE_OPTIONS) {
-      const value = name === 'hide' ? withStyleHide(current(name), styleValue(preset, name)) : styleValue(preset, name);
+      const value = name === 'hide' ? chosenStyleHide(current(name), styleValue(preset, name)) : styleValue(preset, name);
       if (normaliseValue(name, value) !== normaliseValue(name, current(name))) changes.push([name, value]);
     }
     if (this.recording && changes.some(([name, value]) => RESTART_OPTIONS.has(name) || prRecordingLocked(name, value, engine.get_option('hide') ?? ''))) {
@@ -536,6 +550,20 @@ export class ViewerScreen {
     this.statusTimer = window.setInterval(() => this.pollStatus(), STATUS_INTERVAL_MS);
     this.view.start(focus);
     this.pollStatus();
+  }
+
+  /**
+   * On a narrow screen the title bar and toolbar, and the canvas's keys hint everywhere, sit just above the playback
+   * bar (viewer.css), whose height grows when a large history's status line wraps: its border-box height, as
+   * `--playback-height`, keeps them clear of it (cloud #327).
+   */
+  private followPlaybackHeight(playback: HTMLElement): void {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      this.el.style.setProperty('--playback-height', `${Math.ceil(playback.getBoundingClientRect().height)}px`);
+    });
+    observer.observe(playback, { box: 'border-box' });
+    this.cleanups.push(() => observer.disconnect());
   }
 
   dispose(): void {
@@ -636,13 +664,18 @@ export class ViewerScreen {
     this.playBtn.setAttribute('aria-label', paused ? 'Play' : 'Pause');
     this.playBtn.dataset.paused = String(paused);
     this.seek.disabled = !status.seekable || this.recording;
-    this.seek.title = this.recording
+    const seekTip = this.recording
       ? RECORDING_LOCKED
       : status.seekable
-      ? 'Seek'
+      ? ''
       : this.incomplete
         ? 'Seeking is unavailable: the history did not load completely'
         : 'Seeking unlocks once the whole history has loaded';
+    setTip(this.seek, seekTip);
+    // A disabled bar takes no pointer (viewer.css): the tooltip comes from around it, as Safari sends nothing to a
+    // disabled control.
+    if (!seekTip) this.seekWrap.removeAttribute('data-tip');
+    else if (this.seekWrap.getAttribute('data-tip') !== seekTip) this.seekWrap.setAttribute('data-tip', seekTip);
     if (!this.seeking) {
       this.seek.value = String(Math.round(status.fraction * SEEK_STEPS));
       this.seek.style.setProperty('--fill', `${(status.fraction * 100).toFixed(2)}%`);
@@ -764,6 +797,11 @@ export class ViewerScreen {
     });
     const wrap = seek.parentElement ?? seek;
     seek.addEventListener('pointermove', (e) => {
+      // A disabled bar's tooltip says why it is disabled; the position tip would cover it.
+      if (seek.disabled) {
+        this.seekTip.hidden = true;
+        return;
+      }
       if (!this.engine || !this.lastStatus || this.lastStatus.commits_loaded === 0) return;
       const f = fractionAt(e.clientX);
       const date = this.engine.date_at(f);
@@ -869,15 +907,18 @@ export class ViewerScreen {
 
   /** Tooltip of "Copy link" (F2 PR-91). */
   setLinkTitle(title: string): void {
-    this.shareBtn.title = title;
+    setTip(this.shareBtn, title);
   }
 
+  /** Copies the link; the button turns green and says "Link copied" (announced too; cloud #334). */
   private async copyLink(btn: HTMLElement): Promise<void> {
     const link = this.opts.shareLink?.() ?? window.location.href;
     try {
       await navigator.clipboard.writeText(link);
       btn.classList.add('is-done');
-      window.setTimeout(() => btn.classList.remove('is-done'), 1200);
+      this.tips.flash(btn, 'Link copied');
+      window.clearTimeout(this.copiedTimer);
+      this.copiedTimer = window.setTimeout(() => btn.classList.remove('is-done'), 2000);
     } catch {
       window.prompt('Copy this link', link);
     }

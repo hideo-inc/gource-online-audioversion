@@ -35,7 +35,9 @@ gource-viewer {
 .canvas-keys {
   position: absolute;
   left: 50%;
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 84px);
+  /* Above the playback bar, whose status line wraps on a narrow window (--playback-height, cloud #327); the fallback is
+     the former fixed offset. */
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--playback-height, 74px) + 10px);
   transform: translateX(-50%);
   max-width: calc(100% - 2 * var(--gutter));
   margin: 0;
@@ -54,6 +56,18 @@ gource-viewer {
 }
 gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   opacity: 1;
+}
+/* A touch screen has no Tab or Esc: the hint says what a finger does instead (cloud #334). */
+.canvas-keys-touch {
+  display: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  .canvas-keys-keyboard {
+    display: none;
+  }
+  .canvas-keys-touch {
+    display: inline;
+  }
 }
 .canvas-keys kbd {
   padding: 0 5px;
@@ -307,8 +321,59 @@ input[type='range']:disabled::-webkit-slider-thumb {
 .seek {
   --fill: 0%;
 }
+/* A disabled bar takes no pointer: its tooltip comes from .seek-wrap (Safari sends no events to a disabled control). */
+.seek:disabled {
+  pointer-events: none;
+}
+.seek-wrap:has(> .seek:disabled) {
+  cursor: not-allowed;
+}
+/* Disabled while a large history loads (or for good when it stopped part-way): still plainly a slider, its track
+   lighter than the bar behind it and its thumb outlined, only dimmer than an enabled one (cloud #334). */
 .seek:disabled::-webkit-slider-runnable-track {
-  background: linear-gradient(90deg, rgba(90, 169, 255, 0.5) var(--fill), var(--surface-3) var(--fill));
+  background: linear-gradient(90deg, rgba(90, 169, 255, 0.5) var(--fill), rgba(255, 255, 255, 0.18) var(--fill));
+}
+.seek:disabled::-moz-range-track {
+  background: rgba(255, 255, 255, 0.18);
+}
+.seek:disabled::-moz-range-progress {
+  background: rgba(90, 169, 255, 0.5);
+}
+.seek:disabled::-webkit-slider-thumb {
+  background: #9aa1ad;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+.seek:disabled::-moz-range-thumb {
+  background: #9aa1ad;
+}
+
+/* The toolbar's and the playback bar's tooltips (ui/tooltip.ts), and the "Link copied" confirmation. */
+.ui-tip {
+  position: fixed;
+  z-index: 30;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: #0d0d0e;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  pointer-events: none;
+}
+.ui-tip-status {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.ui-tip-status:empty {
+  padding: 0;
+  border: 0;
+}
+.ui-tip-status.is-shown {
+  opacity: 1;
+  border-color: rgba(98, 210, 111, 0.45);
+  color: var(--green);
 }
 
 .debug-overlay {
@@ -695,9 +760,12 @@ input[type='range'].range-input::-moz-range-progress {
 /* ---------- small screens ---------- */
 
 @media (max-width: 640px) {
+  /* Above the playback bar, by its measured height (--playback-height, set by the viewer screen): a large history's
+     status line wraps onto another row and makes the bar taller (cloud #327). The fallback, 86px + 10px, is the former
+     fixed offset. */
   .viewer-top {
     top: auto;
-    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 96px);
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--playback-height, 86px) + 10px);
     padding-bottom: 0;
   }
   .viewer-title {
