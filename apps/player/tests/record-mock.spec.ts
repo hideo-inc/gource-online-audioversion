@@ -287,10 +287,48 @@ test('a complete run ends by itself; the finished screen offers the recipe and n
   // Ending at the length the person set is expected: a note, never a caution.
   await expect(dialog.locator('.rec-caution')).toHaveCount(0);
 
-  const recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Download recipe (.json)' }).click());
+  const recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Save settings to reproduce this video' }).click());
   expect(recipe['v']).toBe(1);
   expect(recipe['record']['record-framerate']).toBe('30');
   await expect(dialog.getByRole('button', { name: 'Copy reproduce link' })).toHaveCount(0);
+});
+
+test('a run stopped at the four-hour hard cap says so on the finished screen (shortened here to 60 frames)', async ({ page }) => {
+  await openViewer(page);
+  await setTest(page, { sink: 'blob', hardCapFrames: 60 });
+  const dialog = await openDialog(page);
+  await dialog.locator('.rec-start').click();
+  await expect.poll(() => state(page), { timeout: 15_000 }).toBe('done');
+  expect(await page.evaluate(() => window.__record!.frames())).toBe(60);
+  // Less than was asked for: an orange caution, not the note for a length the person set.
+  await expectCaution(dialog, 'Stopped at the four-hour limit for one video: it holds the first 0:02.');
+  await expect(dialog).not.toContainText('It ends at the maximum length you set.');
+  await expect(dialog).not.toContainText('Stopped early');
+  await expect(dialog.getByRole('heading', { name: 'Video saved' })).toBeVisible();
+  // The recipe button says what it is for, and a line says what the file does.
+  const save = dialog.getByRole('button', { name: 'Save settings to reproduce this video' });
+  await expect(save).toHaveAccessibleDescription(/recipe\.json\)\. With this log open, drop it on the Record video dialog to record with these settings again\./);
+});
+
+test('a recipe dropped on the Record video dialog fills it in and opens no new log', async ({ page }) => {
+  await openViewer(page);
+  await page.locator('.record-btn').click();
+  const dialog = page.getByRole('dialog', { name: 'Record video' });
+  const recipe = { v: 1, source: { kind: 'url', path: LOG }, options: { 'seconds-per-day': '2' }, record: { 'record-framerate': '25' } };
+  const data = await page.evaluateHandle((text) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([text], 'dropped.recipe.json', { type: 'application/json' }));
+    return transfer;
+  }, JSON.stringify(recipe));
+  await dialog.dispatchEvent('dragover', { dataTransfer: data });
+  await dialog.dispatchEvent('drop', { dataTransfer: data });
+  await expect(dialog).toContainText('Loaded the recipe dropped.recipe.json');
+  await expect(dialog.locator('input[name="rec-fps"][value="25"]')).toBeChecked();
+  // The page behind still plays the same log: the drop did not reach the page's own file drop.
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
+  await expect(page.locator('main.player')).not.toHaveAttribute('data-dragging', '');
 });
 
 test('T-17: a log by URL gets no title, the stem gource and a redacted sidecar', async ({ page }) => {
@@ -302,12 +340,12 @@ test('T-17: a log by URL gets no title, the stem gource and a redacted sidecar',
   await dialog.locator('.rec-start').click();
   await expect.poll(() => state(page)).toBe('done');
   await expect(dialog.locator('.rec-saved-name')).toHaveText(/^gource_1280x720_30fps_/);
-  let recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Download recipe (.json)' }).click());
+  let recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Save settings to reproduce this video' }).click());
   expect(recipe['source']['path']).toBe('');
   expect(recipe['source']['kind']).toBe('url');
   // Confirming includes the source.
   await dialog.getByLabel(/Include the source/).check();
-  recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Download recipe (.json)' }).click());
+  recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Save settings to reproduce this video' }).click());
   expect(recipe['source']['path']).toBe(new URL(LOG, page.url()).href);
 });
 

@@ -16,6 +16,7 @@ import { normaliseHide } from '@gource-online/viewer/options';
 import { testConfig } from './hooks';
 import { RECORD_OPTIONS_BY_NAME } from './options';
 import {
+  FLAG_HARD_CAP,
   FLAG_IN_TAIL,
   FLAG_KEY,
   FLAG_LAST,
@@ -252,8 +253,13 @@ export class MockRecorder implements RecorderLike {
 
   prepare_for(): boolean { return true; }
 
+  /** The engine's four-hour hard cap (stop.rs `HARD_CAP`), or a test's shorter one. */
+  private hardCap(): number {
+    return testConfig().hardCapFrames ?? 4 * 3600 * this.config.fps;
+  }
+
   private total(): number {
-    return this.exact ?? this.config.frames;
+    return Math.min(this.exact ?? this.config.frames, this.hardCap());
   }
 
   step_frame(): number {
@@ -266,7 +272,10 @@ export class MockRecorder implements RecorderLike {
     if (this.index >= c.bodyFrames) flags |= FLAG_IN_TAIL;
     if (this.index + 1 >= this.total()) {
       flags |= FLAG_LAST;
+      const capped = this.total() >= this.hardCap() && (this.exact ?? c.frames) > this.hardCap();
+      // As the engine (stop.rs): the length the person set wins over the hard cap.
       if (c.max > 0 && this.total() >= Math.ceil(c.max * c.fps)) flags |= FLAG_LIMIT;
+      else if (capped) flags |= FLAG_HARD_CAP;
     }
     return flags;
   }

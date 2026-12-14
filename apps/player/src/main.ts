@@ -451,8 +451,11 @@ document.addEventListener('dragleave', () => {
 });
 document.addEventListener('dragover', (event) => event.preventDefault());
 document.addEventListener('drop', (event) => {
+  // A drop something on the page already took (a recipe on the Record video dialog) opens no log.
+  const taken = event.defaultPrevented;
   event.preventDefault();
   dragEnd();
+  if (taken) return;
   openFile(event.dataTransfer?.files[0]);
 });
 

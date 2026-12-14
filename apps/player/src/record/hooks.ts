@@ -26,6 +26,8 @@ export interface RecordTestConfig {
   captureFrames?: number[];
   /** Record per-frame pre-encode hashes. */
   hashes?: boolean;
+  /** Mock suite: the four-hour hard cap, in frames, so a test reaches it in a few frames. */
+  hardCapFrames?: number;
 }
 
 export interface RecordTestHook {

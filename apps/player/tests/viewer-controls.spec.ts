@@ -544,7 +544,7 @@ test.describe('keyboard', () => {
     // Shift+Tab moves focus to the toolbar before the canvas, and is not sent.
     const before = (await keyCalls(page)).length;
     await page.keyboard.press('Shift+Tab');
-    await expect(page.getByRole('button', { name: 'Settings' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Help' })).toBeFocused();
     expect((await keyCalls(page)).slice(before).filter(([k]) => k === 'Tab')).toEqual([]);
 
     // From the toolbar, Tab reaches the canvas again; Esc then moves on to the playback bar.

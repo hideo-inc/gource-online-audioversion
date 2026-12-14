@@ -13,6 +13,8 @@ import { prRecordingLocked } from '../pr-mode';
 import { hostLabel, loadingFraction, type PlaybackState } from '../playback';
 import { ControlPanel } from '../ui/panel';
 import { installTooltips, setTip, type Tooltips } from '../ui/tooltip';
+import { createHelp } from '../ui/help';
+import type { Modal } from '../ui/modal';
 import { AiSection } from '../ai/section';
 import { aiStartOptions, loadStoredAi, prefersReducedMotion } from '../ai/stored';
 import {
@@ -128,6 +130,9 @@ export class ViewerScreen {
   private readonly shareBtn: HTMLButtonElement;
   /** The toolbar's and the playback bar's tooltips, and the "Link copied" confirmation (cloud #334). */
   private readonly tips: Tooltips;
+  /** The help (cloud #332): what the viewer and each toolbar button do. */
+  private readonly help: Modal;
+  private readonly helpBtn: HTMLButtonElement;
   private readonly cleanups: Array<() => void> = [];
   /**
    * The viewer chose `decor-motion` (the link, a stored choice or the switch). Until then it follows the OS's
@@ -254,7 +259,13 @@ export class ViewerScreen {
     this.shareBtn = shareBtn;
     shareBtn.hidden = opts.shareable === false;
     this.repoName = h('span.viewer-name', {}, opts.display);
-    this.tools = h('div.viewer-tools', {}, shareBtn, this.record.button, this.debugBtn, this.panelToggle);
+    this.help = createHelp({ recordAvailable: () => !this.record.button.hidden, shareAvailable: () => !this.shareBtn.hidden });
+    this.helpBtn = h(
+      'button.icon-btn.help-btn',
+      { type: 'button', 'aria-label': 'Help', 'aria-haspopup': 'dialog', 'aria-controls': 'viewer-help', onclick: () => this.showHelp() },
+      icon('help'),
+    );
+    this.tools = h('div.viewer-tools', {}, shareBtn, this.record.button, this.debugBtn, this.panelToggle, this.helpBtn);
 
     const playback = h(
       'div.playback',
@@ -287,10 +298,11 @@ export class ViewerScreen {
       this.record.banner,
       playback,
       this.panel.el,
+      this.help.el,
     );
     this.followPlaybackHeight(playback);
     this.tips = installTooltips(this.el, '.viewer-top, .playback');
-    this.cleanups.push(() => this.tips.dispose());
+    this.cleanups.push(() => this.tips.dispose(), () => this.help.dispose());
 
     if (opts.about) this.panel.el.append(opts.about);
 
@@ -880,12 +892,19 @@ export class ViewerScreen {
 
   // --- chrome ---
 
-  togglePanel(open?: boolean): void {
+  /** Opens or closes the settings panel; closing it gives the canvas focus unless `focusCanvas` is false. */
+  togglePanel(open?: boolean, focusCanvas = true): void {
     const next = open ?? !this.panel.el.classList.contains('is-open');
     this.panel.el.classList.toggle('is-open', next);
     this.el.classList.toggle('panel-open', next);
     this.panelToggle.setAttribute('aria-expanded', String(next));
-    if (!next) this.canvas.focus({ preventScroll: true });
+    if (!next && focusCanvas) this.canvas.focus({ preventScroll: true });
+  }
+
+  /** Opens the help; the settings panel closes first, so the help is all there is to read. */
+  private showHelp(): void {
+    this.togglePanel(false, false);
+    this.help.show(this.helpBtn);
   }
 
   private toggleDebug(): void {

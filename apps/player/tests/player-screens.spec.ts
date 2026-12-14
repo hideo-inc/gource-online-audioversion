@@ -161,7 +161,7 @@ test('back from a log by URL leaves no link to it, and its recording offers no r
   await dialog.locator('#rec-in-max').fill('2');
   await dialog.locator('.rec-start').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __record?: { state(): string } }).__record?.state())).toBe('done');
-  await expect(dialog.getByRole('button', { name: 'Download recipe (.json)' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save settings to reproduce this video' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Copy reproduce link' })).toBeHidden();
   await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
   await page.getByRole('button', { name: 'Open another log' }).click();

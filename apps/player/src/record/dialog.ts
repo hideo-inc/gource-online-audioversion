@@ -2099,16 +2099,18 @@ export class RecordDialog {
     const notes: Array<string> = [];
     if (r.reason === 'cap') cautions.push(`Stopped at the ${formatBytes(BLOB_CAP)} in-memory limit (${clock(r.durationS)} of about ${clock((p.estimate.frames ?? p.estimate.upper_frames) / p.fps)} recorded). To save to disk, clear "Use browser download" in Chrome or Edge.`);
     if (r.reason === 'save') cautions.push('Stopped early: the file holds the frames recorded so far.');
+    if (r.hardCap) cautions.push(`Stopped at the four-hour limit for one video: it holds the first ${clock(r.durationS)}. To keep the rest, record again from a later date or at a faster speed.`);
     if (r.limit) notes.push('It ends at the maximum length you set.');
     if ((stats.atlas_evictions ?? 0) > 0) notes.push('Some labels were drawn from a smaller font cache.');
-    if (r.recipeDropped) notes.push('The recipe was too large to embed; use the recipe file.');
+    if (r.recipeDropped) notes.push('The settings were too large to keep in the video; save them with the button below instead.');
     const blob = r.blob ?? null;
     this.finishedBlob = blob;
     if (blob && !hooksActive()) {
       this.outputUrl = URL.createObjectURL(blob);
       download(blob, name, this.outputUrl);
     }
-    const recipeBtn = h('button.btn', { type: 'button', onclick: () => this.downloadRecipe(name) }, 'Download recipe (.json)');
+    // The recipe, named by what it is for: the settings that make this video again (`<name>.recipe.json`).
+    const recipeBtn = h('button.btn', { type: 'button', 'aria-describedby': 'rec-recipe-what', onclick: () => this.downloadRecipe(name) }, 'Save settings to reproduce this video');
     const privateSource = this.host.source.kind !== 'repo' || this.host.source.private;
     const confirm = privateSource
       ? (() => {
@@ -2129,6 +2131,7 @@ export class RecordDialog {
         : 'Check your downloads. If the video is missing, choose Download video. Nothing was uploaded.')),
       ...cautions.map((n) => h('p.rec-warn.rec-caution', {}, icon('alert'), h('span', {}, n))),
       ...notes.map((n) => h('p.rec-note', {}, n)),
+      h('p.rec-note#rec-recipe-what', {}, `Save settings keeps a small file (${name.replace(/\.mp4$/, '') || 'gource'}.recipe.json). With this log open, drop it on the Record video dialog to record with these settings again.`),
       h('details.rec-details', {}, h('summary', {}, 'Technical details'),
         h('dl.rec-facts', {},
           h('dt', {}, 'Frames'), h('dd', {}, formatCount(r.frames)),

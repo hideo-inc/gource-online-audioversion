@@ -78,4 +78,10 @@ const ICONS = {
   star: '<path d="M12 4l2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   terminal: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2-3 2M12 15h5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.7.3-1.2 1-1.2 1.8v.5M12 17.2h0"/>',
+  seek: '<path d="M3 12h18"/><circle cx="9" cy="12" r="2.6" fill="currentColor"/>',
+  speed: '<path d="M4 7v10l7-5zM12 7v10l7-5z"/>',
+  touch: '<path d="M9.5 11.5V5a1.5 1.5 0 0 1 3 0v6"/><path d="M12.5 10.5a1.5 1.5 0 0 1 3 0v1a1.5 1.5 0 0 1 3 0v3.5a6 6 0 0 1-6 6h-.6a5 5 0 0 1-4.2-2.3l-2.6-4a1.5 1.5 0 0 1 2.4-1.8l1.5 1.8"/>',
+  mouse: '<rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 7v3"/>',
+  keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h0M10.3 10h0M13.7 10h0M17 10h0M8 14h8"/>',
 } as const;
