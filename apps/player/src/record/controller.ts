@@ -21,6 +21,7 @@ import type { RecordTestConfig } from './hooks';
 import type { Placement, Sink, SinkError } from './sink';
 import { candidateConfig } from './encoder';
 import {
+  FLAG_HARD_CAP,
   FLAG_KEY,
   FLAG_LAST,
   FLAG_LIMIT,
@@ -74,6 +75,8 @@ export interface RunResult {
   bytes: number;
   blob?: Blob;
   limit: boolean;
+  /** The run stopped at the engine's four-hour hard cap: the video holds less than was asked for. */
+  hardCap: boolean;
   codec: string;
   recipeDropped: boolean;
 }
@@ -131,6 +134,7 @@ export class Recording {
   private chunks = 0;
   private startedAt = 0;
   private limitHit = false;
+  private hardCapHit = false;
   private lastProgress = 0;
   private eta: number | null = null;
   private etaAt = 0;
@@ -347,6 +351,7 @@ export class Recording {
       }
       if ((flags & FLAG_LAST) !== 0) {
         this.limitHit = (flags & FLAG_LIMIT) !== 0;
+        this.hardCapHit = (flags & FLAG_HARD_CAP) !== 0;
         this.stop ??= 'last';
         break;
       }
@@ -508,6 +513,7 @@ export class Recording {
       durationS: mux.duration_us() / 1e6,
       bytes: result.bytes,
       limit: this.limitHit,
+      hardCap: this.hardCapHit,
       codec: mux.codec(),
       recipeDropped: mux.recipe_dropped(),
     };

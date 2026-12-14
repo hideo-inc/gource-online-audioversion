@@ -282,6 +282,7 @@ names, from the build directory's path in the binary.
 | 8a3ecec (budget base) | 1,558,465 | 319,067 | 250,838 |
 | `web-mvp` 2c82cd7 (custom avatars version 1, decorations, recording) | 2,329,953 | 534,305 | 411,984 |
 | Custom avatars version 2 (viewer#186) | 2,687,053 | 568,602 | 441,442 |
+| `web-mvp` 8c325f9 (2026-12-14, beta.7 and #209) | 2,747,403 | 595,002 | 460,211 |
 
 Version 2 over `web-mvp`: +357,100 bytes raw (348.7 KiB, within the 400 KiB raw cap), +34,297 gzip
 (33.5 KiB), +29,458 Brotli. Most of it is the avatar atlas, embedded raw as grey plus alpha: 512x384,
@@ -298,6 +299,36 @@ Cumulative over 8a3ecec: +249,535 bytes gzip (243.7 KiB) against the +210 KiB bu
   first frame with avatars.
 - Move the recorder to a separate module loaded on first Record, as REC-119 provides for.
 - Raise the budget.
+
+### Re-measured 2026-12-14 (viewer#188)
+
+Both modules rebuilt here with `scripts/build-web.sh --release` flags (Rust 1.98.1, wasm-bindgen 0.2.129, macOS arm64):
+8a3ecec reproduces the table's 1,558,465 bytes and 319,067 gzip exactly. At `web-mvp` 8c325f9 the module is
+2,747,403 bytes raw and 595,002 gzip, **+275,935 bytes gzip (269.5 KiB) over 8a3ecec, 59.5 KiB over the +210 KiB
+budget** (it was 33.7 KiB over at 0fe911a). Raw +1,188,938, Brotli +209,373.
+
+Where it comes from, gzip of each part on its own (so the parts do not add up exactly to the total):
+
+| Part | 8a3ecec | 8c325f9 | Growth |
+| --- | ---: | ---: | ---: |
+| Code (function bodies) | 173,298 | 358,736 | +185,438 |
+| Data (embedded textures, tables, strings) | 139,753 | 228,157 | +88,404 |
+
+By module (from a build with symbol names, `CARGO_PROFILE_RELEASE_STRIP=false`, code gzip of each module alone):
+
+| Module | Growth (gzip bytes) | What |
+| --- | ---: | --- |
+| `gource_web::record` + `gource_mux` | +48,075 (new) | the recorder and the MP4 muxer (F3) |
+| avatar atlas (data) | +43,548 (new) | 512x384 grey+alpha, embedded raw |
+| `gource_core::sim` | +35,693 | the simulation, with AI decorations, pull requests and avatars |
+| decorations atlas (data) | +33,044 (new) | 256x512 grey+alpha, embedded raw |
+| `gource_core::events` + `gource_sources::*` | ≈ +45,000 | the batch log format, git and attribution parsing (F1) |
+| `gource_core::{style, options, avatar, pull_request, view_hash}` | ≈ +23,500 | styles, options, avatar faces, pull requests |
+| `core`, `alloc`, `hashbrown` (generic code they instantiate) | ≈ +9,300 | |
+
+The two atlases (74.8 KiB gzip together) and the recorder (46.9 KiB) are the parts that can move out of the module
+without changing what it does. By these separate figures, moving the atlases alone would bring the growth to about
+195 KiB (under the budget) and the recorder alone to about 223 KiB (12.6 KiB over); the real effect needs a rebuild. No change made here.
 
 ## How to rerun
 
