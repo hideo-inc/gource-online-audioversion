@@ -905,6 +905,8 @@ export class RecordDialog {
   private showConfig(): void {
     this.screen = 'config';
     this.setHead('Record video', 'record');
+    // record.css keeps the configuration screen at one height (see .rec-plan-notes); setHead drops it on other screens.
+    this.panel.classList.add('is-config');
     const f = this.form;
     this.refs = {};
     const changed = (key: string, immediate = false) => {
@@ -990,12 +992,19 @@ export class RecordDialog {
       h('p.rec-estimate', { 'aria-live': 'polite' }),
       h('p.rec-summary-subline', { onpointerenter: titleWhenCut }),
       h('p.rec-summary-muted', { onpointerenter: titleWhenCut }),
+    );
+    const hero = h('div.rec-hero', {}, previewStage, summary);
+    // The plan's warnings, the empty range's fix and the measuring state sit in the footer above Record, not in the hero:
+    // a quick format that adds a warning then moves neither the hero nor the format row, and the warning stays in view
+    // beside Record however far the body is scrolled (owner decision 15, 2026-12-15).
+    const planNotes = h(
+      'div.rec-plan-notes',
+      {},
       h('button.btn.btn-small.rec-widen', { type: 'button', hidden: true, onclick: () => this.useEntireHistory() }, 'Use entire history'),
       h('p.rec-dry-state', {}),
       h('p.rec-encoder-notice', { hidden: true }),
       h('ul.rec-warnings', {}),
     );
-    const hero = h('div.rec-hero', {}, previewStage, summary);
 
     // --- 2. Single-row Quick Format buttons ---
     const activeFmt = this.matchedFormatId();
@@ -1342,7 +1351,7 @@ export class RecordDialog {
     ));
 
     const recordBtn = h('button.btn.btn-primary.rec-start', { type: 'button', onclick: () => this.recordClicked() }, recordIcon(), 'Record…');
-    this.foot.replaceChildren(...kids(h('span.rec-spacer'), h('button.btn', { type: 'button', onclick: () => this.close() }, 'Cancel'), recordBtn));
+    this.foot.replaceChildren(...kids(planNotes, h('span.rec-spacer'), h('button.btn', { type: 'button', onclick: () => this.close() }, 'Cancel'), recordBtn));
     this.syncVisibility();
     this.syncPreviewShape();
     this.syncSummaryLines();
@@ -1913,7 +1922,8 @@ export class RecordDialog {
 
   private renderPlan(): void {
     if (this.screen !== 'config') return;
-    const q = (sel: string) => this.body.querySelector<HTMLElement>(sel);
+    // The body and the footer's plan notes.
+    const q = (sel: string) => this.panel.querySelector<HTMLElement>(sel);
     for (const el of this.body.querySelectorAll<HTMLElement>('.rec-error')) el.textContent = '';
     const est = q('.rec-estimate');
     const enc = q('.rec-encoder');
@@ -2139,7 +2149,7 @@ export class RecordDialog {
    */
   private async measure(json: string, label: string): Promise<boolean> {
     const token = ++this.dryRunToken;
-    const state = this.body.querySelector('.rec-dry-state');
+    const state = this.foot.querySelector('.rec-dry-state');
     let planner;
     try {
       planner = this.factory!.createPlanner(this.engine(), json);
@@ -2711,6 +2721,7 @@ export class RecordDialog {
    */
   private setHead(title: string, state: 'record' | 'live' | 'done' | 'failed' | 'discarded'): void {
     this.titleEl.textContent = title;
+    this.panel.classList.remove('is-config');
     this.stateEl.dataset.state = state;
     this.stateEl.hidden = state === 'discarded';
     this.stateEl.replaceChildren(...kids(state === 'done' ? icon('check') : state === 'failed' ? icon('alert') : state === 'discarded' ? null : recordIcon()));

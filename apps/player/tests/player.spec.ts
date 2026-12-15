@@ -430,6 +430,8 @@ test.describe('avatar data by link', () => {
   });
 
   test('avatar data from an origin the log could not come from is never fetched; the log plays without it', async ({ page }) => {
+    // `requests` is shared by every test this worker runs: an earlier test opens the hostile origin's own page.
+    const before = requests.length;
     for (const avatars of [`${o.hostile}/avatars/ok.json`, 'data:application/json,{"avatars":[]}', `${o.logs}/avatars/ok.json#x`]) {
       await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-c.log`, avatars })}`);
       await expectState(page, 'playing');
@@ -441,7 +443,7 @@ test.describe('avatar data by link', () => {
       expect(linkOf(page).has('avatars')).toBe(false);
       await page.goto('about:blank');
     }
-    expect(requests.filter((r) => r.path.startsWith('hostile:'))).toHaveLength(0);
+    expect(requests.slice(before).filter((r) => r.path.startsWith('hostile:'))).toHaveLength(0);
   });
 
   test('any failure is no avatar data: the log plays at once without it', async ({ page, context }) => {

@@ -123,70 +123,91 @@ test('quick formats update plan and preview with zero layout jump, preserve Rang
   expect(Math.abs(formatRowY0 - formatRowYBefore)).toBeLessThanOrEqual(40);
 });
 
-// A wider font than macOS's (Linux's on CI, or a reader's own) wrapped the estimate onto a second line, which made the
-// hero taller when a quick format added its length warning and moved the format row. Letter spacing stands in for a
-// wide font on every OS. On a narrow screen the summary sits under the preview with no room kept for a warning, so
-// there only formats with the same warning are compared.
-for (const width of [1280, 390]) {
-  test(`a wide font moves nothing when quick formats change at ${width}px, and the cut summary lines show their text on hover`, async ({ page }) => {
-    await page.addInitScript(() => {
-      window.__recordSink = async () => ({
-        name: 'picked.mp4',
-        createWritable: async () => ({ write: async () => undefined, close: async () => undefined, abort: async () => undefined }),
+// A wider font than macOS's (Linux's on CI, or a reader's own) wraps the estimate onto a second line; letter spacing
+// stands in for a wide font on every OS. The plan's warnings sit in the footer above Record, not in the hero, so a quick
+// format that adds a length warning moves neither the hero, the format row nor Record, on a narrow screen too, and
+// without a file picker (Firefox, Safari), where the in-memory warning is always there and wraps.
+// 560x600 is the band where the footer stays one row but the dialog fills the screen, on a short screen.
+for (const [width, height] of [[1280, 840], [390, 840], [560, 600]] as const) {
+  for (const picker of [true, false]) {
+    test(`a wide font moves nothing when quick formats change at ${width}x${height} ${picker ? 'with' : 'without'} a file picker, and the cut summary lines show their text on hover`, async ({ page }) => {
+      if (picker) {
+        await page.addInitScript(() => {
+          window.__recordSink = async () => ({
+            name: 'picked.mp4',
+            createWritable: async () => ({ write: async () => undefined, close: async () => undefined, abort: async () => undefined }),
+          });
+        });
+      }
+      await page.setViewportSize({ width, height });
+      const dialog = await openRecordDialog(page);
+      await page.addStyleTag({ content: '.rec-dialog { letter-spacing: 0.12em; }' });
+      const hero = dialog.locator('.rec-hero');
+      const warnings = dialog.locator('.rec-warnings');
+      const start = dialog.locator('.rec-start');
+      const memory = 'builds the video in memory';
+      if (picker) await expect(warnings).toBeEmpty();
+      else await expect(warnings).toContainText(memory);
+      // The warnings are out of the hero, on the footer's row above Record.
+      await expect(dialog.locator('.rec-hero .rec-warnings, .rec-hero .rec-widen, .rec-hero .rec-dry-state, .rec-hero .rec-encoder-notice')).toHaveCount(0);
+      await expect(dialog.locator('.rec-foot > .rec-plan-notes > .rec-warnings')).toHaveCount(1);
+      const lines = async () =>
+        dialog.locator('.rec-estimate, .rec-summary-subline, .rec-summary-muted').evaluateAll((els) =>
+          els.map((el) => ({
+            text: el.textContent ?? '',
+            lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)),
+          })),
+        );
+      const place = async () => ({
+        hero: (await hero.boundingBox())!.height,
+        row: (await dialog.locator('.rec-format-row').boundingBox())!.y,
+        start: (await start.boundingBox())!.y,
       });
+      const places: Record<string, Awaited<ReturnType<typeof place>>> = { start: await place() };
+
+      for (const [id, subline, warning] of [
+        ['quick', '1920x1080 (16:9) · 30 fps', 'cannot fill 0:30'],
+        ['vertical', '1080x1920 (9:16) · 30 fps', 'cannot fill 0:15'],
+        ['match', '1920x1080 (16:9) · 60 fps', null],
+      ] as const) {
+        await dialog.locator(`[data-format="${id}"]`).click();
+        await expect(dialog.locator('.rec-summary-subline')).toContainText(subline);
+        if (warning) {
+          await expect(warnings).toContainText(warning);
+          // Seen before starting: in view, above Record.
+          await expect(warnings).toBeInViewport();
+          const box = (await warnings.boundingBox())!;
+          expect(box.y + box.height).toBeLessThanOrEqual((await start.boundingBox())!.y);
+        } else {
+          await expect(warnings).not.toContainText('cannot fill');
+          if (picker) await expect(warnings).toBeEmpty();
+        }
+        if (!picker) await expect(warnings).toContainText(memory);
+        const [estimate, ...rest] = await lines();
+        // The estimate wraps (its file size is said nowhere else); the other two lines never do.
+        expect(estimate!.lines, `"${estimate!.text}" after ${id}`).toBeLessThanOrEqual(2);
+        for (const line of rest) expect(line.lines, `"${line.text}" wraps after ${id}`).toBe(1);
+        places[id] = await place();
+      }
+
+      for (const id of ['quick', 'vertical', 'match']) {
+        for (const key of ['hero', 'row', 'start'] as const) {
+          expect(Math.abs(places[id]![key] - places.start![key]), `${key} start -> ${id}`).toBeLessThanOrEqual(1);
+        }
+      }
+
+      // A line cut short shows its full text on hover, and a new text drops the old tooltip.
+      await page.addStyleTag({ content: '.rec-summary-subline { letter-spacing: 1em; }' });
+      const sub = dialog.locator('.rec-summary-subline');
+      await sub.hover();
+      await expect(sub).toHaveAttribute('title', '1920x1080 (16:9) · 60 fps · High');
+      await dialog.locator('[data-format="quick"]').click();
+      await expect(sub).toContainText('30 fps');
+      await expect(sub).not.toHaveAttribute('title');
+      await sub.hover();
+      await expect(sub).toHaveAttribute('title', '1920x1080 (16:9) · 30 fps · High');
     });
-    await page.setViewportSize({ width, height: 840 });
-    const dialog = await openRecordDialog(page);
-    await page.addStyleTag({ content: '.rec-dialog { letter-spacing: 0.12em; }' });
-    const hero = dialog.locator('.rec-hero');
-    const warnings = dialog.locator('.rec-warnings');
-    await expect(warnings).toBeEmpty();
-    const lines = async () =>
-      dialog.locator('.rec-estimate, .rec-summary-subline, .rec-summary-muted').evaluateAll((els) =>
-        els.map((el) => ({
-          text: el.textContent ?? '',
-          lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)),
-        })),
-      );
-    const heights: Record<string, number> = { start: (await hero.boundingBox())!.height };
-    const rowY: Record<string, number> = { start: (await dialog.locator('.rec-format-row').boundingBox())!.y };
-
-    for (const [id, subline, warning] of [
-      ['quick', '1920x1080 (16:9) · 30 fps', 'cannot fill 0:30'],
-      ['vertical', '1080x1920 (9:16) · 30 fps', 'cannot fill 0:15'],
-      ['match', '1920x1080 (16:9) · 60 fps', null],
-    ] as const) {
-      await dialog.locator(`[data-format="${id}"]`).click();
-      await expect(dialog.locator('.rec-summary-subline')).toContainText(subline);
-      if (warning) await expect(warnings).toContainText(warning);
-      else await expect(warnings).toBeEmpty();
-      const [estimate, ...rest] = await lines();
-      // The estimate wraps (its file size is said nowhere else); the other two lines never do.
-      expect(estimate!.lines, `"${estimate!.text}" after ${id}`).toBeLessThanOrEqual(2);
-      for (const line of rest) expect(line.lines, `"${line.text}" wraps after ${id}`).toBe(1);
-      heights[id] = (await hero.boundingBox())!.height;
-      rowY[id] = (await dialog.locator('.rec-format-row').boundingBox())!.y;
-    }
-
-    const pairs = width > 720
-      ? [['start', 'quick'], ['start', 'vertical'], ['start', 'match']]
-      : [['quick', 'vertical'], ['start', 'match']];
-    for (const [a, b] of pairs) {
-      expect(Math.abs(heights[b!]! - heights[a!]!), `hero height ${a} -> ${b}`).toBeLessThanOrEqual(1);
-      expect(Math.abs(rowY[b!]! - rowY[a!]!), `format row ${a} -> ${b}`).toBeLessThanOrEqual(1);
-    }
-
-    // A line cut short shows its full text on hover, and a new text drops the old tooltip.
-    await page.addStyleTag({ content: '.rec-summary-subline { letter-spacing: 1em; }' });
-    const sub = dialog.locator('.rec-summary-subline');
-    await sub.hover();
-    await expect(sub).toHaveAttribute('title', '1920x1080 (16:9) · 60 fps · High');
-    await dialog.locator('[data-format="quick"]').click();
-    await expect(sub).toContainText('30 fps');
-    await expect(sub).not.toHaveAttribute('title');
-    await sub.hover();
-    await expect(sub).toHaveAttribute('title', '1920x1080 (16:9) · 30 fps · High');
-  });
+  }
 }
 
 for (const width of [1280, 720, 390, 320]) {
