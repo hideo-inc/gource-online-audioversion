@@ -155,9 +155,10 @@
   grid-template-columns: 168px minmax(0, 1fr);
   gap: 14px;
   align-items: center;
-  /* Room for a two-line estimate (a wide font wraps it) and a two-line length warning, so that picking a quick format
-   * does not move the format row. */
-  min-height: 158px;
+  /* The preview stage's height (102px + padding + border), which also holds a two-line estimate (a wide font wraps it)
+   * under the two one-line summary lines. The warnings sit in the footer (.rec-plan-notes), so picking a quick format
+   * changes neither the hero's height nor the format row's place. */
+  min-height: 124px;
   padding: 10px 12px;
   margin-bottom: 10px;
   border: 1px solid var(--border);
@@ -241,7 +242,7 @@
   font-size: 12px;
   color: var(--muted);
 }
-/* One line each, whatever the font's width, so that they leave the hero's room to the estimate and the warnings. What
+/* One line each, whatever the font's width, so that they leave the hero's room to the estimate. What
  * they say is also in the More options fold and the encoder note; the full text stays in the DOM for screen readers, and
  * in a tooltip when cut (dialog.ts). The estimate wraps: its file size is said nowhere else. */
 .rec-summary-subline,
@@ -250,21 +251,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.rec-widen {
-  align-self: flex-start;
-  margin-top: 6px;
-}
-.rec-encoder-notice {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-}
 .rec-encoder {
   margin: 8px 0 6px;
   color: var(--text-2);
   font-size: 13px;
 }
 .rec-dry-state {
-  margin: 4px 0 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -285,13 +277,49 @@
   color: var(--text-2);
 }
 .rec-warnings {
-  margin: 6px 0 0;
   padding-left: 18px;
   color: var(--orange);
   font-size: 12.5px;
 }
 .rec-warnings:empty {
   display: none;
+}
+
+/* ---------- Plan notes: the footer's row above Record (dialog.ts) ---------- */
+
+/* Warnings, the empty range's fix and the measuring state, on their own row of the footer. Keeping them out of the hero
+ * keeps the hero and the format row in place when a quick format adds a warning; here they stay in view beside Record
+ * however far the body is scrolled. The padding, taken back by the margin, keeps the buttons' focus rings inside the
+ * scroll box. With nothing to show the row takes no room (a browser without :has() keeps an empty row and its gap,
+ * which does not change with the format). */
+.rec-plan-notes {
+  flex: 0 0 calc(100% + 8px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: -4px;
+  padding: 4px;
+  max-height: 30vh;
+  max-height: 30dvh;
+  overflow-y: auto;
+}
+.rec-plan-notes:not(:has(> :not([hidden], :empty))) {
+  display: none;
+}
+.rec-plan-notes > p,
+.rec-plan-notes > ul {
+  margin: 0;
+}
+.rec-encoder-notice {
+  font-size: 12.5px;
+}
+/* The configuration screen (dialog.ts sets is-config) keeps one height whatever the footer's notes say: the dialog is
+ * centred, so a taller one would move the hero and the format row up and Record down. The body scrolls instead. */
+.rec-dialog.is-config {
+  height: min(760px, calc(100vh - 32px));
+  height: min(760px, calc(100dvh - 32px));
 }
 
 /* ---------- Single-Row Quick Format Buttons (3 Equal Columns) ---------- */
@@ -843,6 +871,10 @@ details.rec-fold.rec-details > summary {
     max-height: 100dvh;
     border-radius: 0;
   }
+  .rec-dialog.is-config {
+    height: 100vh;
+    height: 100dvh;
+  }
   .record-banner {
     top: 56px;
   }
@@ -870,9 +902,18 @@ details.rec-fold.rec-details > summary {
     min-height: 44px;
     order: -1;
   }
+  .rec-plan-notes {
+    flex: none;
+    order: -2;
+  }
+  .rec-foot .rec-plan-notes .btn {
+    width: auto;
+  }
   .rec-hero {
     grid-template-columns: 1fr;
-    min-height: 204px;
+    /* The preview stage (112px), the gap and the summary with a two-line estimate (a wide font or a long estimate wraps
+     * it on a narrow screen), so that the estimate's length never moves the format row. */
+    min-height: 228px;
     gap: 9px;
     padding: 9px 10px;
   }
