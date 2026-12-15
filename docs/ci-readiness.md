@@ -12,7 +12,8 @@ Check the corresponding base run before treating that base as verified.
   status is **not passed scanning coverage**, and must not be counted toward
   beta acceptance. Enabling it later requires the appropriate repository
   visibility or licensed security configuration and actual successful runs.
-- Scheduled parser fuzzing runs each target for **3600 seconds**. Native
+- Scheduled parser fuzzing runs weekly (Sunday 03:17 UTC) and runs each
+  target for **3600 seconds**. Native
   regression tests or a short smoke run do not replace that duration. Keep the
   scheduled fuzz acceptance open until a successful instrumented run exists.
   Concurrency groups include the event name, so pushes and manual smoke runs

@@ -15,8 +15,10 @@ on:
   pull_request:
   push:
     branches: [main, web-mvp]
+  # Weekly, Sunday 03:17 UTC. Three one-hour fuzz targets every night used about
+  # 1,450 private runner minutes a week, most of this repository's CI time.
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 3 * * 0'
 
 permissions:
   contents: read
