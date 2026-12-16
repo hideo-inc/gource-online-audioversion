@@ -64,6 +64,11 @@ export function failureCode(code: unknown): string {
 export class PlaybackEvents {
   private readonly startedAt = performance.now();
   private opened = false;
+  private ended = false;
+  private passes: () => number = () => 0;
+  private covered = false;
+  private ignoredPasses = 0;
+  private completed = false;
   private shownAt: number | null = null;
   private sampler: number | undefined;
   private readonly fps: number[] = [];
@@ -75,14 +80,15 @@ export class PlaybackEvents {
 
   /** The whole log is read. */
   loaded(bytes: number, commits: number): void {
-    if (this.opened) return;
+    if (this.opened || this.ended) return;
     this.opened = true;
     this.track('log_opened', { source: this.from, log_size: sizeBucket(bytes), commits: roughCount(commits) });
   }
 
   /** The viewer is on screen: the time it took, then the median frame rate over its first seconds. */
-  shown(status: () => EngineStatus | null): void {
-    if (this.shownAt !== null) return;
+  shown(status: () => EngineStatus | null, passes: () => number): void {
+    if (this.shownAt !== null || this.ended) return;
+    this.passes = passes;
     const shownAt = performance.now();
     this.shownAt = shownAt;
     this.sampler = window.setInterval(() => {
@@ -92,13 +98,26 @@ export class PlaybackEvents {
     }, FPS_EVERY_MS);
   }
 
+  /** The live canvas may keep advancing behind the recording dialog. Read
+   * directly at each boundary so neither short logs nor loops depend on polling. */
+  recordDialog(open: boolean): void {
+    if (this.ended || this.covered === open) return;
+    const passes = this.passes();
+    if (open) this.completed ||= passes > this.ignoredPasses;
+    else this.ignoredPasses = passes;
+    this.covered = open;
+  }
+
   /** The log stops playing: another log, back to the start screen, or the page goes away. */
   end(): void {
+    if (this.ended) return;
+    this.ended = true;
     const shownAt = this.shownAt;
     if (shownAt === null) return;
     this.shownAt = null;
     if (this.sampler !== undefined) this.started(shownAt);
-    this.track('playback_ended', { watched_s: Math.round((performance.now() - shownAt) / 1000) });
+    const completed = this.opened && (this.completed || (!this.covered && this.passes() > this.ignoredPasses));
+    this.track('playback_ended', { watched_s: Math.round((performance.now() - shownAt) / 1000), completed });
   }
 
   private started(shownAt: number): void {

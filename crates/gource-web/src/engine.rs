@@ -189,6 +189,8 @@ pub struct Engine<B: Backend, C: Clock> {
     /// Monotonic counter bumped whenever the log is cleared or extended so
     /// cached recorder snapshots invalidate even when commit counts match.
     log_revision: u64,
+    /// Per live log, across restarts and loops. Recorder ticks bypass this.
+    completed_passes: u32,
 }
 
 impl<B: Backend, C: Clock> Engine<B, C> {
@@ -217,6 +219,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             log_range: None,
             zone_scanned: 0,
             log_revision: 0,
+            completed_passes: 0,
         }
     }
 
@@ -294,6 +297,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     /// and entity.
     pub fn begin_log(&mut self) {
         self.log.clear();
+        self.completed_passes = 0;
         self.log_revision = self.log_revision.wrapping_add(1);
         self.sim.restart(&self.log);
     }
@@ -329,12 +333,25 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         };
         self.log.set_total_bytes(total.max(self.log.total_bytes()));
         self.log.set_complete(true);
+        self.note_pass();
         if self.speed_is_auto() {
             self.choose_speed();
         }
     }
 
     // --- loop ---
+
+    fn playback_tick(&mut self, dt: f32) {
+        self.sim.update(&self.log, dt);
+        self.ticks += 1;
+        self.note_pass();
+    }
+
+    fn note_pass(&mut self) {
+        if self.sim.take_completed_pass(&self.log) {
+            self.completed_passes = self.completed_passes.saturating_add(1);
+        }
+    }
 
     /// Real seconds since the previous frame, clamped; also feeds the fps
     /// average.
@@ -381,8 +398,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         let due = dt + self.behind;
         self.behind = 0.0;
         if due <= FIRST_FRAME_DT || f64::from(dt) >= MAX_FRAME_GAP {
-            self.sim.update(&self.log, dt);
-            self.ticks += 1;
+            self.playback_tick(dt);
             return;
         }
         let ticks = ((due / FIRST_FRAME_DT) as u32).min(MAX_TICKS_PER_FRAME);
@@ -390,8 +406,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             if i > 0 && self.clock.now_ms() - started_ms >= CATCH_UP_MS {
                 return;
             }
-            self.sim.update(&self.log, FIRST_FRAME_DT);
-            self.ticks += 1;
+            self.playback_tick(FIRST_FRAME_DT);
         }
         self.behind = (due - ticks as f32 * FIRST_FRAME_DT).clamp(0.0, FIRST_FRAME_DT);
     }
@@ -420,8 +435,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         let t0 = self.clock.now_ms();
         self.settle(None);
         for i in 0..ticks {
-            self.sim.update(&self.log, dt);
-            self.ticks += 1;
+            self.playback_tick(dt);
             if i + 1 < ticks {
                 self.extract();
                 self.build(dt);
@@ -743,6 +757,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             seekable: s.seekable,
             paused: s.paused,
             finished: s.finished,
+            completed_passes: self.completed_passes,
             commits_loaded: self.log.commit_count(),
             commits_played: s.commits_processed,
             files: s.files,
@@ -944,6 +959,184 @@ mod tests {
                        1230000000|alice|A|/src/b.rs\n\
                        1230086400|bob|M|/src/a.rs\n\
                        1230172800|carol|D|/src/b.rs\n";
+
+    fn playback(log: &str) -> Engine<FakeBackend, TestClock> {
+        let mut e = engine();
+        e.set_option("seconds-per-day", "0.5").unwrap();
+        e.begin_log();
+        for b in batches(log, 8) {
+            e.append_batch(&b).unwrap();
+        }
+        e
+    }
+
+    fn passes(e: &Engine<FakeBackend, TestClock>, expected: u32) {
+        assert_eq!(e.status().completed_passes, expected);
+    }
+
+    #[test]
+    fn playback_requires_a_natural_pass_and_survives_restart() {
+        let mut e = playback(LOG);
+        e.finish_log(0.0);
+        e.step(1).unwrap();
+        passes(&e, 0);
+        for seek in [1.0, 0.5] {
+            e.seek(seek);
+            e.step(240).unwrap();
+            assert!(e.status().finished);
+            passes(&e, 0);
+        }
+        e.seek(0.0);
+        e.set_paused(true);
+        e.step(5).unwrap();
+        passes(&e, 0);
+        e.set_paused(false);
+        e.step(240).unwrap();
+        passes(&e, 1);
+        e.restart();
+        passes(&e, 1);
+        e.step(240).unwrap();
+        e.seek(1.0);
+        e.step(5).unwrap();
+        passes(&e, 2);
+        e.begin_log();
+        passes(&e, 0);
+    }
+
+    #[test]
+    fn playback_counts_selected_dates_only_once_and_never_an_empty_range() {
+        let mut e = playback("1704067200|a|A|/a\n1704153600|b|A|/b\n1704240000|c|A|/c\n");
+        e.set_option("start-date", "2024-01-02T00:00:00Z").unwrap();
+        e.set_option("stop-date", "2024-01-02T23:59:59Z").unwrap();
+        e.finish_log(0.0);
+        e.restart();
+        e.frame(0.0).unwrap();
+        e.frame(16.0).unwrap();
+        assert_eq!(e.status().files, 1);
+        passes(&e, 1);
+        e.set_option("start-date", "2024-01-04T00:00:00Z").unwrap();
+        e.restart();
+        e.step(10).unwrap();
+        passes(&e, 1);
+    }
+
+    #[test]
+    fn playback_loops_only_the_selected_instant_or_nothing() {
+        let mut e = playback("1704067200|a|A|/a\n1704070800|b|A|/b\n1704074400|a|M|/a\n");
+        e.set_option("loop", "true").unwrap();
+        e.set_option("start-date", "2024-01-01T01:00:00Z").unwrap();
+        e.set_option("stop-date", "2024-01-01T01:00:00Z").unwrap();
+        e.finish_log(0.0);
+        e.restart();
+        for expected in 1..=2 {
+            for _ in 0..3000 {
+                e.step(1).unwrap();
+                if e.status().completed_passes == expected {
+                    break;
+                }
+            }
+            passes(&e, expected);
+            assert_eq!(e.status().files, 1, "pass {expected}");
+        }
+        // There is no commit between the boundary seconds. A loop must not
+        // resurrect the prefix, even when no commit can enter the queue.
+        e.set_option("start-date", "2024-01-01T01:00:01Z").unwrap();
+        e.set_option("stop-date", "2024-01-01T01:59:59Z").unwrap();
+        e.restart();
+        e.step(500).unwrap();
+        assert_eq!(e.status().files, 0);
+        passes(&e, 2);
+    }
+
+    #[test]
+    fn playback_restart_mid_range_and_seek_only_count_a_full_pass() {
+        let mut e = playback(
+            "1704067200|a|A|/a\n1704153600|b|A|/b\n1704240000|c|A|/c\n1704326400|d|A|/d\n",
+        );
+        e.set_option("start-date", "2024-01-02T00:00:00Z").unwrap();
+        e.set_option("stop-date", "2024-01-03T00:00:00Z").unwrap();
+        e.finish_log(0.0);
+        e.restart();
+        e.step(2).unwrap();
+        assert_eq!(e.status().files, 1);
+        e.restart();
+        e.step(2).unwrap();
+        assert_eq!(e.status().files, 1);
+        passes(&e, 0);
+        e.seek(1.0);
+        e.step(60).unwrap();
+        passes(&e, 0);
+        e.seek(0.0);
+        e.step(60).unwrap();
+        assert_eq!(e.status().files, 2);
+        passes(&e, 1);
+
+        let mut recording = Engine::for_recording(
+            FakeBackend::default(),
+            TestClock::default(),
+            e.log().clone(),
+            Simulation::new(e.simulation().settings_snapshot()),
+        );
+        for _ in 0..60 {
+            recording.tick_without_drawing(1.0 / 60.0);
+        }
+        assert_eq!(recording.status().files, 2);
+        passes(&recording, 0);
+    }
+
+    #[test]
+    fn playback_cut_short_by_a_late_in_range_commit_never_counts() {
+        for (last, expected) in [("1704240000|c|A|/c\n", 0), ("1704412800|c|A|/c\n", 1)] {
+            let mut e = playback(&format!(
+                "1704067200|a|A|/a\n1704153600|b|A|/b\n1704326400|d|A|/d\n{last}"
+            ));
+            e.set_option("start-date", "2024-01-02T00:00:00Z").unwrap();
+            e.set_option("stop-date", "2024-01-03T00:00:00Z").unwrap();
+            e.finish_log(0.0);
+            e.restart();
+            e.step(60).unwrap();
+            assert!(e.status().finished);
+            assert_eq!(e.status().files, 1);
+            passes(&e, expected);
+        }
+    }
+
+    #[test]
+    fn playback_needs_eof_and_recording_ticks_do_not_count() {
+        let mut e = playback(LOG);
+        e.step(240).unwrap();
+        passes(&e, 0);
+        e.finish_log(0.0);
+        passes(&e, 1);
+        let mut recording = Engine::for_recording(
+            FakeBackend::default(),
+            TestClock::default(),
+            e.log().clone(),
+            Simulation::new(e.simulation().settings_snapshot()),
+        );
+        for _ in 0..240 {
+            recording.tick_without_drawing(1.0 / 60.0);
+        }
+        assert!(recording.status().finished);
+        passes(&recording, 0);
+    }
+
+    #[test]
+    fn playback_loop_after_seek_counts_the_next_natural_pass() {
+        let mut e = playback(LOG);
+        e.set_option("loop", "true").unwrap();
+        e.finish_log(0.0);
+        e.seek(1.0);
+        e.step(1).unwrap();
+        passes(&e, 0);
+        for _ in 0..3000 {
+            e.step(1).unwrap();
+            if e.status().completed_passes == 1 {
+                return;
+            }
+        }
+        panic!("loop never completed");
+    }
 
     #[test]
     fn resize_rounds_device_pixels() {

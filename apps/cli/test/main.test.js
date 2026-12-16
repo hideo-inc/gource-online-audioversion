@@ -79,19 +79,18 @@ test('--version and --help', async () => {
   assert.equal(v.stdout.trim(), pkg.version);
   const h = await run(['--help'], tempDir());
   assert.equal(h.status, 0);
-  assert.match(h.stdout, /Usage: npx gource-online/);
+  assert.match(h.stdout, /Usage: gource-online/);
   assert.ok(h.stdout.includes(`Source (GPL-3.0-or-later): ${SOURCE}`));
   for (const line of h.stdout.split('\n')) assert.ok(line.length <= 80, line);
 });
 
 test('usage mistakes exit with status 2', async () => {
-  const res = await run(['my-folder'], tempDir());
+  const res = await run(['my-folder', 'another'], tempDir());
   assert.equal(res.status, 2);
   assert.equal(
     res.stderr,
-    'gource-online: Unexpected argument "my-folder".\n' +
-      'The command takes no folder: cd into the repository and run it there.\n' +
-      'Run "npx gource-online --help" to see the options.\n',
+    'gource-online: Pass at most one nonempty repository path.\n' +
+      'Run "gource-online --help" to see the options.\n',
   );
   const unknown = await run(['--frobnicate'], tempDir());
   assert.equal(unknown.status, 2);
@@ -101,7 +100,7 @@ test('usage mistakes exit with status 2', async () => {
 test('outside a repository it says what to do', async () => {
   const res = await run([], tempDir());
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /^gource-online: \S+ is not inside a git repository\.\nRun it from your project's folder/);
+  assert.match(res.stderr, /^gource-online: \S+ is not inside a git repository\.\nPass the repository path from a trusted neutral folder/);
   // Nothing else: no notice, no version line, and plain text when piped.
   assert.equal(res.stdout, '');
   assert.doesNotMatch(res.stderr, ANSI);
@@ -114,6 +113,23 @@ test('a repository without commits says what to do', async () => {
   const res = await run([], dir);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /^gource-online: This repository has no commits yet\.\nMake a first commit, then run this again\.\n$/);
+});
+
+test('--output reports that Git may read .mailmap while the log excludes source file contents', async () => {
+  const repo = makeRepo();
+  const cwd = tempDir();
+  // This uncommitted alias changes %aN, while %an and %ae still identify the original author.
+  writeFileSync(join(repo, '.mailmap'), 'Fixture Alias <jane@example.com>\n');
+  const res = await run(['--output', 'history.gitlog', repo], cwd);
+  assert.equal(res.status, 0, res.stderr);
+  const log = readFileSync(join(cwd, 'history.gitlog'), 'utf8');
+  assert.match(log, /^user:Fixture Alias\n/);
+  assert.match(log, /m1:Jane Doe\x1fjane@example\.com/);
+  assert.match(log, /src\/main\.c/);
+  assert.doesNotMatch(log, /int main\(void\)/);
+  assert.doesNotMatch(res.stdout, /never file contents/);
+  assert.match(res.stdout, /Git reads commit metadata and may use configuration and \.mailmap/);
+  assert.match(res.stdout, /The log excludes source file contents/);
 });
 
 test('--output writes the history next to where it ran', async () => {
@@ -224,8 +240,9 @@ test('the privacy notice comes before the history is read', async () => {
   assert.ok(out.text.indexOf('Reading the history of') < out.text.indexOf('2 commits'));
 });
 
-test('in a terminal each step shows its state as a mark, and the link stays unstyled', async () => {
+test('in a terminal each step shows its state as a mark, and the link stays unstyled', async (t) => {
   const { repo, out, stop, status } = await serve(['--no-open'], {}, true);
+  t.after(stop);
   const root = git(repo, ['rev-parse', '--show-toplevel']).trim();
   const url = /http:\/\/127\.0\.0\.1:\d+\/#src=\S+/.exec(out.text)?.[0];
   const bytes = Number(/2 commits, (\d+) B/.exec(out.text)?.[1]);
@@ -234,8 +251,10 @@ test('in a terminal each step shows its state as a mark, and the link stays unst
     `  ◆ Gource Online ${version()}`,
     '',
     '  Your history stays on this computer.',
-    '  • Reads names, emails, dates, subjects and file paths, never file contents.',
-    '  • Shows them in your browser from 127.0.0.1. Nothing is uploaded.',
+    '  • Git reads commit metadata and may use configuration and .mailmap.',
+    '  • The log includes names, emails, dates, subjects and file paths.',
+    '  • The log excludes source file contents.',
+    '  • Shows the log in your browser from 127.0.0.1. Nothing is uploaded.',
     `  • Inspect the code: ${SOURCE}`,
     '',
     `  ✓ Read the history of ${root}`,
@@ -347,7 +366,7 @@ test('in a terminal an error is a red cross, what happened, then what to do', as
   const out = collector(true);
   const outside = await main([], { cwd: tempDir(), env: {}, out, err: out, platform: 'linux', stopped: never });
   assert.equal(outside, 1);
-  assert.match(out.text, /^ {2}\x1b\[31m✗\x1b\[39m \x1b\[1m\S+ is not inside a git repository\.\x1b\[22m\n {4}Run it from your project's folder/);
+  assert.match(out.text, /^ {2}\x1b\[31m✗\x1b\[39m \x1b\[1m\S+ is not inside a git repository\.\x1b\[22m\n {4}Pass the repository path from a trusted neutral folder/);
 
   // A repository without commits: the spinner's line is erased before the error.
   const dir = join(tempDir(), 'empty');
@@ -366,18 +385,18 @@ test('--output in a terminal ends on what was saved', async () => {
   assert.equal(await main(['--output', 'history.gitlog'], { cwd: repo, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
   const lines = screen(out.text);
   assert.deepEqual(lines.slice(-4), ['', `  ✓ Saved the history to ${join(repo, 'history.gitlog')}`, '    Open this file in the Gource player to watch it later.', '']);
-  assert.ok(lines.includes('  • Saves them to the file you named. Nothing is uploaded.'));
+  assert.ok(lines.includes('  • Saves the log to the file you named. Nothing is uploaded.'));
 });
 
 test('--help shows examples, with bold headings in a terminal only', async () => {
   const piped = collector();
   assert.equal(await main(['--help'], { env: {}, out: piped, err: piped, platform: 'linux' }), 0);
   assert.equal(piped.text, USAGE);
-  assert.match(USAGE, /\nExamples:\n {2}npx gource-online {2,}Play this repository's history\n/);
+  assert.ok(USAGE.includes(`npx --offline -y gource-online@${version()} --no-open "/path/to/my repo"`));
   for (const line of USAGE.split('\n')) assert.ok(line.length <= 80, line);
   const tty = collector(true);
   assert.equal(await main(['--help'], { env: {}, out: tty, err: tty, platform: 'linux' }), 0);
-  assert.match(tty.text, /^\x1b\[1mUsage:\x1b\[22m npx gource-online \[options\]\n/);
+  assert.match(tty.text, /^\x1b\[1mUsage:\x1b\[22m gource-online \[options\] \[repository\]\n/);
   assert.ok(tty.text.includes('\n\x1b[1mOptions:\x1b[22m\n') && tty.text.includes('\n\x1b[1mExamples:\x1b[22m\n'));
   assert.equal(tty.text.replace(/\x1b\[[0-9;]*m/g, ''), USAGE);
   // --version is the version alone, for scripts, in a terminal too.
@@ -743,7 +762,7 @@ test('stopped twice in a row, as npx does it, the command still ends by itself w
  */
 function fakeGit(then) {
   const bin = tempDir();
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *rev-parse*) pwd ;;\n  *) printf 'user:Jane Doe\\n1700000000\\nm1:\\n\\n'; ${then} ;;\nesac\n`);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *rev-parse*) echo "$2" ;;\n  *) printf 'user:Jane Doe\\n1700000000\\nm1:\\n\\n'; ${then} ;;\nesac\n`);
   chmodSync(join(bin, 'git'), 0o755);
   return bin;
 }

@@ -32,17 +32,19 @@ test('the page may connect to this server only, and no page may embed it', () =>
 test('the hosted site is named as plain text, which the command never contacts', () => {
   assert.match(section, /names the hosted site, gource\.online, as plain text/);
   assert.match(HOSTED, /https:\/\/gource\.online$/);
-  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js', '../src/report.js']) {
+  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js', '../src/tools.js', '../src/report.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /\bfetch\(|https?\.request\(|https?\.get\(|'node:(?:https|net|tls|dgram|dns)'|\bconnect\(/, file);
   }
 });
 
 test('the notice printed before the history is read says only what the code does', () => {
-  const [heading, reads, shows, source] = privacyNotice(false);
+  const [heading, reads, fields, excluded, shows, source] = privacyNotice(false);
   assert.equal(heading, 'Your history stays on this computer.');
   // Names, emails, dates, subjects and paths: what the log format asks git for, and no contents (no -p, no --stat).
-  assert.match(reads, /names, emails, dates, subjects and file paths, never file contents/);
+  assert.match(reads, /Git reads commit metadata and may use configuration and \.mailmap/);
+  assert.match(fields, /names, emails, dates, subjects and file paths/);
+  assert.match(excluded, /The log excludes source file contents/);
   for (const field of ['%aN', '%an', '%ae', '%cn', '%ce', '%ct', '%s']) assert.ok(PRETTY_AI.includes(field), field);
   assert.ok(LOG_ARGS.includes('--raw'));
   for (const arg of LOG_ARGS) assert.doesNotMatch(arg, /^(-p|--patch|--stat|--numstat|-u|--unified)/);
@@ -50,7 +52,7 @@ test('the notice printed before the history is read says only what the code does
   assert.match(shows, /from 127\.0\.0\.1\. Nothing is uploaded\.$/);
   const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   assert.match(server, /server\.listen\(port, '127\.0\.0\.1'/);
-  assert.match(privacyNotice(true)[2], /Saves them to the file you named\. Nothing is uploaded\.$/);
+  assert.match(privacyNotice(true)[4], /Saves the log to the file you named\. Nothing is uploaded\.$/);
   // The source named is the package's own repository, also in --help and in this README.
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(`git+${SOURCE}.git`, pkg.repository.url);

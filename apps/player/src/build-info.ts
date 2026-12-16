@@ -112,7 +112,7 @@ export function linkPreview(senders: readonly string[]): MetaTag[] {
   ];
 }
 
-/** The one-step command, pinned to this build's version: npm publishes pre-releases under `beta`, not `latest`. */
+/** The offline command for a trusted neutral directory. Never guess a version. */
 export function npxCommand(version: string = CLI_VERSION): string {
-  return `npx -y gource-online@${version || 'beta'}`;
+  return version ? `npx --offline -y gource-online@${version} --no-open "/path/to/my repo"` : '';
 }

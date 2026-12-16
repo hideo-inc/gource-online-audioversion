@@ -4,7 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 
-import { failureCode, roughCount, senderEvents } from '../../src/events';
+import { PlaybackEvents, failureCode, roughCount, senderEvents } from '../../src/events';
 
 function fakeWindow() {
   const posted: { message: unknown; origin: string }[] = [];
@@ -18,9 +18,9 @@ test('events go to each allowed origin, then only to the one a handoff came from
   expect(posted.map((p) => p.origin)).toEqual(['https://a.example', 'https://b.example']);
   events.only('https://evil.example');
   events.only('https://b.example');
-  events.track('playback_ended', { watched_s: 4 });
+  events.track('playback_ended', { watched_s: 4, completed: false });
   expect(posted.slice(2).map((p) => p.origin)).toEqual(['https://b.example']);
-  expect(posted[2]!.message).toEqual({ protocol: 'gource-player', version: 1, type: 'event', event: 'playback_ended', props: { watched_s: 4 } });
+  expect(posted[2]!.message).toEqual({ protocol: 'gource-player', version: 1, type: 'event', event: 'playback_ended', props: { watched_s: 4, completed: false } });
 });
 
 test('no sender, no allowed origin, or an event the protocol refuses: nothing is posted', () => {
@@ -28,10 +28,66 @@ test('no sender, no allowed origin, or an event the protocol refuses: nothing is
   senderEvents(null, ['https://a.example']).track('playback_ended', { watched_s: 1 });
   senderEvents(win, []).track('playback_ended', { watched_s: 1 });
   const events = senderEvents(win, ['https://a.example']);
+  events.track('playback_ended', { completed: 'true' });
   events.track('recording_failed', { reason: 'My Repo' });
   events.track('log_opened', { source: 'file', path: '/src/a.rs' });
-  events.track('analysis_started', { host: 'github.com', repo: 'acme/secret' });
+  // Valid analysis properties, but only the page can send the event.
+  events.track('analysis_started', { host: 'github.com' });
   expect(posted).toEqual([]);
+});
+
+function withTimers(run: () => void) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { setInterval: () => 1, clearInterval() {} } });
+  try {
+    run();
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'window', saved);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+}
+
+test('end reads the live pass count even before the next poll, flushes start first and ends once', () => {
+  withTimers(() => {
+    for (const loaded of [false, true]) for (const passes of [0, 1, 2]) {
+      const seen: string[] = [];
+      let completed: unknown;
+      const events = new PlaybackEvents((event, props) => {
+        seen.push(event);
+        if (event === 'playback_ended') completed = props?.completed;
+      }, 'url');
+      let live = 0;
+      events.shown(() => null, () => live);
+      if (loaded) events.loaded(20, 3);
+      live = passes;
+      events.end();
+      events.end();
+      events.loaded(20, 3);
+      expect(seen).toEqual([...(loaded ? ['log_opened'] : []), 'playback_started', 'playback_ended']);
+      expect(completed).toBe(loaded && passes > 0);
+    }
+  });
+});
+
+test('a pass behind the recorder is ignored, but a full live pass before or afterwards counts', () => {
+  withTimers(() => {
+    for (const [before, after] of [[0, 0], [1, 0], [0, 1]] as const) {
+      let completed: unknown;
+      const events = new PlaybackEvents((event, props) => {
+        if (event === 'playback_ended') completed = props?.completed;
+      }, 'message');
+      let live = 0;
+      events.shown(() => null, () => live);
+      events.loaded(20, 3);
+      live += before;
+      events.recordDialog(true);
+      live++;
+      events.recordDialog(false);
+      live += after;
+      events.end();
+      expect(completed).toBe(Boolean(before || after));
+    }
+  });
 });
 
 test('commit counts are rounded to two significant figures; failure codes are short codes', () => {

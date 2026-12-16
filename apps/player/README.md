@@ -77,7 +77,8 @@ fragment). Opening a local file or another link while a page is handing over a l
 handoff, and the page is told (`cancelled`).
 
 With no log to play, the start screen (`src/start.ts`) offers a local file first, then how to make one: Gource's
-git command (`shellLogCommand` in `packages/protocol`) or `npx -y gource-online@<version>`, the version taken from
+git command (`shellLogCommand` in `packages/protocol`) from a private folder or the offline command in a trusted neutral folder
+(`npx --offline -y gource-online@<version> --no-open "/path/to/my repo"`), the version taken from
 `apps/cli/package.json` at build time. It points to the hosted site (the `gource.online` origin among
 `GOURCE_PLAYER_SENDERS`, else `https://gource.online`; left out when embedded), says what Gource is, and links the
 public repository. It stays hidden while a log by link loads or a page may still hand one over.

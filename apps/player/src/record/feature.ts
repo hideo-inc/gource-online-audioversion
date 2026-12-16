@@ -26,6 +26,7 @@ export interface RecordHost {
   status(): EngineStatus | null;
   /** Pauses the live simulation and locks restart-class controls (REC-20), or restores them. */
   setRecording(active: boolean): void;
+  dialogChanged?(open: boolean): void;
   /** Where the dialog and the banner are attached. */
   root: HTMLElement;
   display: string;

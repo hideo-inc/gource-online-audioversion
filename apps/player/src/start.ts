@@ -126,9 +126,9 @@ export function startScreen(options: StartScreenOptions): StartScreen {
       h(
         'li',
         {},
-        h('p', {}, 'In a terminal, inside your repository, write its history to ', h('code', {}, GIT_LOG_FILE), ':'),
-        command('git command', 'git', shellLogCommand(GIT_LOG_FILE)),
-        h('p.start-note', {}, 'It holds commit times, authors and file paths: no file contents.'),
+        h('p', {}, 'Use trusted git and a trusted clone. Replace both paths. Save outside all projects to a new private file named ', h('code', {}, GIT_LOG_FILE), ':'),
+        command('git command', 'git', shellLogCommand(`"/private/folder/${GIT_LOG_FILE}"`).replace(/^git /, 'git -C "/path/to/my repo" -c protocol.allow=never ')),
+        h('p.start-note', {}, 'Git may use configuration and .mailmap. The log lists commit details and paths. It excludes source file contents.'),
       ),
       h('li', {}, h('p', {}, 'Open ', h('code', {}, GIT_LOG_FILE), ' here, or drop it on this page.')),
     ),
@@ -136,7 +136,7 @@ export function startScreen(options: StartScreenOptions): StartScreen {
       'div.start-oneshot',
       {},
       h('h4', {}, 'Or in one step, with Node.js'),
-      h('p', {}, 'Run this inside your repository instead. It reads the history with git and opens it in a copy of this player served from your computer.'),
+      h('p', {}, 'Use a trusted neutral folder outside all projects. Replace the path, run offline and open the private link locally. Ask before downloading on a cache miss.'),
       command('npx command', 'Node.js 18.18 or later', npxCommand()),
     ),
   );

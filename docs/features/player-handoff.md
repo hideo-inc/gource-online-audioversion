@@ -207,8 +207,38 @@ text property is a fixed word or a short code, and each number is between 0 and 
   `message` or `file`. `log_size` is one of `SIZE_CLASSES` (`sizeBucket`). `commits` is rounded to two
   significant figures.
 - `playback_started` with `{ first_frame_ms, fps_p50_5s? }`, after the first five seconds on
-  screen, and `playback_ended` with `{ watched_s }` when another log opens, the person goes back to
-  the start screen, or the page goes away.
+  screen, and `playback_ended` with `{ watched_s, completed }` when another log opens, the person
+  goes back to the start screen, or `pagehide` fires. The player tries to send each event once
+  per shown log. Reaching the last commit or hiding a tab alone does not end the log. If the log
+  closes early, start is sent immediately before end. A slow stream may start before
+  `log_opened`. An unfinished load ends with `completed: false` and sends no late open.
+  - Delivery is best effort. In Chrome 159 tests, closing the window and returning to the
+    start screen both delivered the end event. Navigation to another document could leave
+    `MessageEvent.source` null for messages sent during `pagehide`. Discard them even if
+    the origin matches. Always check both the exact window and origin (see [Origins](#origins)).
+  - `watched_s` is rounded elapsed time on screen, including pauses. The beta.12 receiver
+    accepts older messages with only `watched_s`. The beta.11 receiver rejects the entire
+    event if it includes `completed`. Upgrade the receiver first.
+  - If the end event or its boolean `completed` field is missing, completion is unknown.
+    Never infer viewer counts or drop-off from missing data. An explicit `false` means
+    no live pass qualified.
+  - `true` requires a successful load and a live pass through the last visible commit of the
+    selected range (including `start-date`, `stop-date` and filters). A one-commit range counts
+    after its tick. Empty selections and early stops do not. A source marked partial can still
+    finish its loaded range. This says nothing about the completeness of the repository.
+    Playback follows log order and stops at the first visible commit past the end date.
+    If that cuts off a later visible commit inside the selected dates, completion is false.
+    With log days `1, 2, 1, 3, 4`, a pass through days 2–3 can also show the intervening
+    day 1 and still complete. Check scenes separately for strict date limits. Completion,
+    the log cursor and the total loaded count cannot tell you the exact filtered count.
+  - Pausing and resuming is fine. A manual seek past zero disqualifies that pass, even if
+    playback subsequently reaches the end. Seek to zero, restart or loop to try again.
+    Restart and loop reapply the selected start and stop boundaries. A completed pass
+    still counts if another pass stops early.
+  - Recording and preview ticks never contribute. Ignore a live pass ending while the
+    recording dialog is visible. Playback while the dialog loads still counts, including
+    when loading fails or is retried. Prior and later ordinary completions still count.
+    Only the boolean is relayed. The engine's pass counter stays local.
 - `recording_started`, `recording_finished` and `recording_failed`, with the recording's resolution
   (`WxH`), frame rate and length, and for a failure its `reason`, a snake_case code.
 

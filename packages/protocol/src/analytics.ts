@@ -13,12 +13,12 @@ const COMMON = { app_version: 'string', screen: 'string' } as const;
 
 export const ANALYTICS_EVENTS = {
   page_view: { ...COMMON, referrer_host: 'string', viewport: 'string', dpr: 'number', webgl2: 'boolean' },
-  analysis_started: { ...COMMON, host: 'string', repo: 'string', opt_branch: 'boolean', opt_dates: 'boolean', opt_path: 'boolean', opt_pull_requests: 'boolean' },
+  analysis_started: { ...COMMON, host: 'string', opt_branch: 'boolean', opt_dates: 'boolean', opt_path: 'boolean', opt_pull_requests: 'boolean' },
   analysis_finished: { ...COMMON, cached: 'boolean', commits: 'number', log_size: 'string', elapsed_ms: 'number', queue_ms: 'number' },
   analysis_failed: { ...COMMON, code: 'string', stage: 'string', elapsed_ms: 'number' },
   log_opened: { ...COMMON, source: 'string', log_size: 'string', commits: 'number' },
   playback_started: { ...COMMON, first_frame_ms: 'number', fps_p50_5s: 'number' },
-  playback_ended: { ...COMMON, watched_s: 'number' },
+  playback_ended: { ...COMMON, watched_s: 'number', completed: 'boolean' },
   recording_started: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number' },
   // `branding`: whether the video carries the gource.online mark and end card (on by default, free to turn off).
   recording_finished: { ...COMMON, resolution: 'string', fps: 'number', duration_s: 'number', branding: 'boolean' },

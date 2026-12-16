@@ -9,7 +9,7 @@
 // or embeds it hears how playback went (./events.ts).
 
 import { PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerShareUrl, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
-import { EngineMissingError, LogLoader, loadEngine, loadGourceFont, type GourceApp } from '@gource-online/viewer';
+import { EngineMissingError, LogLoader, loadEngine, loadGourceFont, parseStatus, type GourceApp } from '@gource-online/viewer';
 import { isDefault } from '@gource-online/viewer/options';
 import { ViewerScreen } from './screens/viewer';
 import './styles.css';
@@ -246,7 +246,9 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
   /** The options of the last view that fitted a link. */
   let sharedOptions: Record<string, string> = linkOptions(new Map(Object.entries(log.options)));
   const { share } = log;
+  const events = new PlaybackEvents(toSender.track, from);
   const viewer = new ViewerScreen({
+    onRecordDialog: (open) => events.recordDialog(open),
     display: name,
     host: from === 'file' ? 'local' : 'log',
     options: { ...log.options },
@@ -290,7 +292,6 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     },
     onRetry: () => play(log, from, style),
   });
-  const events = new PlaybackEvents(toSender.track, from);
   const current: Run = { viewer, loader: null, cancelled: false, shown: false, events, dropAvatars: () => {} };
   run = current;
   if (byUrl) {
@@ -319,7 +320,13 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     viewer.el.hidden = false;
     setState('playing');
     viewer.show(!EMBEDDED);
-    events.shown(() => viewer.currentStatus());
+    events.shown(() => viewer.currentStatus(), () => {
+      try {
+        return target ? parseStatus(target.status())?.completed_passes ?? 0 : 0;
+      } catch {
+        return 0;
+      }
+    });
   };
 
   // Avatar data the sender declared, or the link names, holds playback back once the log can play: a notice with a

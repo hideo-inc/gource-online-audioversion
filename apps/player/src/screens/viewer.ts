@@ -79,6 +79,7 @@ export interface ViewerOptions {
   style?: StyleChoice | null;
   /** Frozen recording settings use F3, never the live engine option API. */
   recordParams?: RecordUrlParams;
+  onRecordDialog?(open: boolean): void;
   /** Whether "Copy link" is offered (unset: yes). */
   shareable?: boolean;
   /** The link "Copy link" gives (absent: the page's own address). */
@@ -248,6 +249,7 @@ export class ViewerScreen {
       values: () => this.values,
       status: () => this.lastStatus,
       setRecording: (active) => this.setRecording(active),
+      dialogChanged: (open) => opts.onRecordDialog?.(open),
       get root() {
         return viewer.el;
       },

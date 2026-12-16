@@ -5,6 +5,7 @@
 // as one argument, so no characters in it are interpreted).
 
 import { spawn } from 'node:child_process';
+import { resolveTool } from './tools.js';
 
 /**
  * The command that opens `url` on this platform, or null when there is
@@ -35,13 +36,16 @@ export function isRemoteShell(env = process.env) {
 /**
  * Starts the browser; resolves to whether the command could be started.
  * @param {string} url
+ * @param {string} root
  * @returns {Promise<boolean>}
  */
-export function openBrowser(url) {
+export function openBrowser(url, root) {
   const command = openCommand(url);
   if (!command) return Promise.resolve(false);
+  const tool = resolveTool(command[0], root);
+  if (!tool) return Promise.resolve(false);
   return new Promise((done) => {
-    const child = spawn(command[0], command[1], { stdio: 'ignore', detached: true });
+    const child = spawn(tool.file, command[1], { cwd: tool.cwd, env: tool.env, stdio: 'ignore', detached: true });
     child.once('error', () => done(false));
     child.once('spawn', () => {
       child.unref();

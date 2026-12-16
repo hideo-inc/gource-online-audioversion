@@ -676,7 +676,7 @@ test.describe('events for the page that opened or embeds the player', () => {
     await opened.clock.runFor(2_000);
     await opened.getByRole('button', { name: 'Open another log' }).click();
     await expect.poll(async () => (await gotEvents(page)).map((e) => e.event)).toEqual(['log_opened', 'playback_started', 'playback_ended']);
-    expect((await gotEvents(page))[2]!.props).toEqual({ watched_s: expect.any(Number) });
+    expect((await gotEvents(page))[2]!.props).toEqual({ watched_s: expect.any(Number), completed: true });
     // The handoff's own messages are unchanged.
     expect(await gotTypes(page)).toEqual(['ready', 'ack']);
   });
@@ -710,6 +710,9 @@ test.describe('events for the page that opened or embeds the player', () => {
       await expect.poll(() => opened.evaluate(() => (window as unknown as { __record?: { state(): string } }).__record?.state()), { timeout: 15_000 }).toBe('done');
       await expect.poll(async () => (await gotEvents(page)).find((e) => e.event === 'recording_finished')?.props, { timeout: 15_000 })
         .toMatchObject({ branding, resolution: '1280x720', fps: 30 });
+      await opened.goto('about:blank');
+      await expect.poll(async () => (await gotEvents(page)).find(e => e.event === 'playback_ended')?.props)
+        .toMatchObject({ completed: false });
       await opened.close();
     }
   });
@@ -808,8 +811,8 @@ test.describe('the start screen', () => {
     await expect(start).toContainText('The file is read in this browser. Nothing is uploaded.');
 
     const git = start.getByLabel('git command', { exact: true });
-    await expect(git).toHaveText(/^git -c core\.quotepath=off log --reverse --raw .* --output=history\.gitlog$/);
-    await expect(start.getByLabel('npx command', { exact: true })).toHaveText(`npx -y gource-online@${CLI_VERSION}`);
+    await expect(git).toHaveText(/^git -C "\/path\/to\/my repo" -c protocol\.allow=never -c core\.quotepath=off log --reverse --raw .* --output="\/private\/folder\/history\.gitlog"$/);
+    await expect(start.getByLabel('npx command', { exact: true })).toHaveText(`npx --offline -y gource-online@${CLI_VERSION} --no-open "/path/to/my repo"`);
 
     const link = (name: string | RegExp) => start.getByRole('link', { name });
     // The test build's senders are not gource.online, so the hosted site is gource.online.
@@ -860,7 +863,7 @@ test.describe('the start screen', () => {
     await expectState(bare, 'idle');
     await bare.getByRole('button', { name: 'Copy the npx command' }).click();
     await expect(bare.locator('.player-empty').getByRole('status').filter({ hasText: 'press Ctrl+C' })).toHaveCount(1);
-    expect(await bare.evaluate(() => window.getSelection()?.toString())).toBe(`npx -y gource-online@${CLI_VERSION}`);
+    expect(await bare.evaluate(() => window.getSelection()?.toString())).toBe(`npx --offline -y gource-online@${CLI_VERSION} --no-open "/path/to/my repo"`);
   });
 
   test('works with the keyboard, and fits a 390px-wide screen', async ({ page }) => {

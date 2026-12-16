@@ -94,8 +94,8 @@ test('a shared link previews by the page\'s own tags: the hosted site\'s name an
   }
 });
 
-test('the npx command is pinned to the build\'s version, else the beta dist-tag', () => {
+test('the npx command is pinned to the build\'s version, with no floating fallback', () => {
   expect(CLI_VERSION).toBe('');
-  expect(npxCommand('0.2.0-beta.2')).toBe('npx -y gource-online@0.2.0-beta.2');
-  expect(npxCommand()).toBe('npx -y gource-online@beta');
+  expect(npxCommand('0.2.0-beta.2')).toBe('npx --offline -y gource-online@0.2.0-beta.2 --no-open "/path/to/my repo"');
+  expect(npxCommand()).toBe('');
 });

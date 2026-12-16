@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// `npx gource-online`: read the history of the repository around the current
-// folder, serve it with the bundled web app on 127.0.0.1 and open the
+// Read the selected checkout's history, serve it with the bundled web app on 127.0.0.1 and open the
 // browser on it. Runs until Ctrl+C.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SOURCE, UsageError, parseOptions, usage } from './args.js';
+import { SOURCE, UsageError, parseOptions, usage, version } from './args.js';
 import { GitError, findRepository, readHistory } from './git.js';
 import { isRemoteShell, openBrowser } from './open.js';
 import { count, failure, reporter, size } from './report.js';
@@ -25,7 +24,7 @@ import { startServer } from './server.js';
  * @property {NodeJS.WriteStream | import('./report.js').Stream} err
  * @property {NodeJS.Platform} platform
  * @property {string} dist                 the bundled player (apps/player/dist)
- * @property {(url: string) => Promise<boolean>} open
+ * @property {(url: string, root: string) => Promise<boolean>} open
  * @property {typeof readHistory} read
  * @property {() => Promise<Stop> & { echoed?(): Promise<void> }} stopped starts listening for Ctrl+C; resolves with the
  *   signal when the user stops the command. `echoed()` resolves once a repeat of that signal would no longer be an echo.
@@ -100,11 +99,7 @@ export function stopSignal(proc = process, now = Date.now) {
   return listening;
 }
 
-/** @returns {string} */
-export function version() {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  return String(pkg.version);
-}
+export { version };
 
 /** @returns {Io} */
 function processIo() {
@@ -125,7 +120,7 @@ function processIo() {
 }
 
 /**
- * What the command reads and where it goes, printed before it reads anything.
+ * What the command reads and where it goes, printed before reading the history.
  * Every line is true of the code (README.md, "What it reads, and where it goes";
  * test/readme.test.js checks it).
  * @param {boolean} saving  --output: the history goes to a file, not to a browser
@@ -134,10 +129,12 @@ function processIo() {
 export function privacyNotice(saving) {
   return [
     'Your history stays on this computer.',
-    '  - Reads names, emails, dates, subjects and file paths, never file contents.',
+    '  - Git reads commit metadata and may use configuration and .mailmap.',
+    '  - The log includes names, emails, dates, subjects and file paths.',
+    '  - The log excludes source file contents.',
     saving
-      ? '  - Saves them to the file you named. Nothing is uploaded.'
-      : '  - Shows them in your browser from 127.0.0.1. Nothing is uploaded.',
+      ? '  - Saves the log to the file you named. Nothing is uploaded.'
+      : '  - Shows the log in your browser from 127.0.0.1. Nothing is uploaded.',
     `  - Inspect the code: ${SOURCE}`,
   ];
 }
@@ -157,7 +154,7 @@ export async function main(argv, overrides = {}) {
     options = parseOptions(argv);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    fail(`${err.message}\nRun "npx gource-online --help" to see the options.`);
+    fail(`${err.message}\nRun "gource-online --help" to see the options.`);
     return 2;
   }
   if (options.action === 'help') {
@@ -179,12 +176,12 @@ export async function main(argv, overrides = {}) {
   /** @type {import('./report.js').Reading | null} */
   let reading = null;
   try {
-    repo = findRepository(io.cwd);
+    repo = findRepository(resolve(io.cwd, options.repository ?? '.'));
     report.intro(version());
     report.privacy(privacyNotice(options.output !== null));
     reading = report.reading(repo.root);
     const stop = new AbortController();
-    const read = io.read(repo.root, reading.progress, stop.signal);
+    const read = io.read(repo.root, reading.progress, stop.signal, repo.tool);
     const first = await Promise.race([read, stopped.then(() => null)]);
     if (first === null) {
       // Git ends with the signal it is sent. Its rejection is handled by the race above, and is nobody's to report.
@@ -240,7 +237,7 @@ export async function main(argv, overrides = {}) {
 
   // The link on its own line and never styled, in a terminal or not: scripts and tests read it.
   // The hosted site is a plain line only (D18): the command makes no request, the page shows no link.
-  const how = isRemoteShell(io.env) ? 'ssh' : options.open && (await io.open(server.url)) ? 'opened' : 'link';
+  const how = isRemoteShell(io.env) ? 'ssh' : options.open && (await io.open(server.url, repo.root)) ? 'opened' : 'link';
   report.serving(server, how, HOSTED);
 
   await stopped;

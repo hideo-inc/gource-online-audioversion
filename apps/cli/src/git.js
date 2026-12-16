@@ -5,13 +5,15 @@
 // format a clone service writes (PRETTY_AI in packages/protocol/src/git-log.ts)
 // and the landing page's command
 // prints. Commit times, author names and emails, AI trailers, subjects and
-// the paths each commit touched; no file contents. The output is kept in
-// memory, never written to disk.
+// the paths each commit touched. Git can use .mailmap for %aN. The log
+// excludes source file contents and stays in memory unless saved with --output.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 
 import { shown } from './style.js';
+import { resolveTool } from './tools.js';
 
 /**
  * The signals that mean somebody stopped git: Ctrl+C reaches it as it reaches this command (SIGINT), and a closed
@@ -35,6 +37,8 @@ export const LOG_ARGS = [
   '--no-renames',
   '--no-show-signature',
   '--no-color',
+  '--no-ext-diff',
+  '--no-textconv',
   PRETTY_AI,
 ];
 
@@ -52,22 +56,40 @@ export class GitError extends Error {
   }
 }
 
+/** @param {string} cwd */
+function gitTool(cwd) {
+  try {
+    if (!statSync(cwd).isDirectory()) throw new Error();
+  } catch {
+    throw new GitError('not_a_repo', `${shown(cwd)} is not an accessible directory.`);
+  }
+  const tool = resolveTool('git', cwd);
+  if (!tool) throw gitMissing();
+  // Only local objects. Avoid inherited work trees, user helpers and lazy fetches.
+  Object.assign(tool.env, {
+    GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  });
+  return tool;
+}
+
 /**
  * The top folder of the work tree that contains `cwd`.
  * @param {string} cwd
- * @returns {{ root: string, name: string }}
+ * @returns {{ root: string, name: string, tool: ReturnType<typeof gitTool> }}
  */
 export function findRepository(cwd) {
-  const out = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+  const tool = gitTool(cwd);
+  const out = spawnSync(tool.file, ['-C', cwd, 'rev-parse', '--show-toplevel'], { cwd: tool.cwd, env: tool.env, encoding: 'utf8' });
   if (out.error) throw gitMissing();
   if (out.signal && STOPS.has(out.signal)) throw stopped(out.signal);
-  const root = out.stdout.trim();
+  const root = out.stdout.replace(/\r?\n$/, ''); // preserve spaces
   if (out.status !== 0 || root === '') {
     const stderr = out.stderr.trim();
     if (stderr === '' || /not a git repository/i.test(stderr)) {
       throw new GitError(
         'not_a_repo',
-        `${shown(cwd)} is not inside a git repository.\nRun it from your project's folder: cd into the repository, then npx gource-online.`,
+        `${shown(cwd)} is not inside a git repository.\nPass the repository path from a trusted neutral folder.`,
       );
     }
     // Anything else (such as git refusing a folder another user owns): git's own words.
@@ -77,7 +99,7 @@ export function findRepository(cwd) {
       `git could not read the repository in ${shown(cwd)}:\n  ${shown(detail)}\nRun "git status" there to see what git needs.`,
     );
   }
-  return { root, name: basename(root) || 'repository' };
+  return { root, name: basename(root) || 'repository', tool };
 }
 
 function gitMissing() {
@@ -109,11 +131,13 @@ function noCommits() {
  * @param {string} root
  * @param {(commits: number, bytes: number) => void} [progress] called as output arrives
  * @param {AbortSignal} [stop] ends git early; the promise then rejects with the code `stopped`
+ * @param {ReturnType<typeof gitTool>} [tool]
  * @returns {Promise<History>}
  */
-export function readHistory(root, progress, stop) {
+export function readHistory(root, progress, stop, tool) {
   return new Promise((resolve, reject) => {
-    const git = spawn('git', LOG_ARGS, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    const { file, cwd, env } = tool ?? gitTool(root);
+    const git = spawn(file, ['-C', root, ...LOG_ARGS], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     stop?.addEventListener('abort', () => git.kill(), { once: true });
     /** @type {Buffer[]} */
     const chunks = [];
