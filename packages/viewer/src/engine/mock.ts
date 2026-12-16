@@ -117,6 +117,8 @@ export class MockEngine implements GourceApp {
   private complete = false;
   private paused = false;
   private played = 0;
+  private completedPasses = 0;
+  private eligible = true;
   private simTime = 0;
   private lastNow = -1;
   private files = new Map<string, MockFile>();
@@ -167,6 +169,7 @@ export class MockEngine implements GourceApp {
     this.suppliedAvatars?.clear();
     this.commits = [];
     this.complete = false;
+    this.completedPasses = 0;
     this.resetSimulation();
   }
 
@@ -194,6 +197,7 @@ export class MockEngine implements GourceApp {
   finish_log(total_bytes: number): void {
     this.record('finish_log', [total_bytes]);
     this.complete = true;
+    this.notePass();
   }
 
   /** Supplied avatars: recorded, and counted by `status().avatars` (the placeholder draws none). */
@@ -254,8 +258,16 @@ export class MockEngine implements GourceApp {
       if (this.passesAiFilter(commit)) this.apply(commit, true);
       this.played++;
     }
+    this.notePass();
     if (this.played >= this.commits.length && this.complete && this.opt('loop') === 'true') {
       this.resetSimulation();
+    }
+  }
+
+  private notePass(): void {
+    if (this.eligible && this.complete && this.played > 0 && this.played === this.commits.length) {
+      this.completedPasses++;
+      this.eligible = false;
     }
   }
 
@@ -315,6 +327,7 @@ export class MockEngine implements GourceApp {
 
   private resetSimulation(): void {
     this.played = 0;
+    this.eligible = true;
     this.files.clear();
     this.users.clear();
     this.dirs.clear();
@@ -580,6 +593,7 @@ export class MockEngine implements GourceApp {
     const target = Math.min(this.commits.length - 1, Math.floor(fraction * this.commits.length));
     this.resetSimulation();
     for (let i = 0; i < target; i++) if (this.passesAiFilter(this.commits[i]!)) this.apply(this.commits[i]!, false);
+    this.eligible = fraction <= 0;
     this.played = target;
     this.simTime = this.commits[target]!.time;
   }
@@ -602,6 +616,7 @@ export class MockEngine implements GourceApp {
       seekable: this.complete,
       paused: this.paused,
       finished: this.complete && this.played >= total,
+      completed_passes: this.completedPasses,
       commits_loaded: total,
       commits_played: this.played,
       files: this.files.size,

@@ -3,42 +3,49 @@
 Watch your git repository's history grow, commit by commit, in your browser:
 [Gource](https://gource.io) compiled to WebAssembly, running on your own computer.
 
+Start in a **trusted neutral folder** outside all projects, including their parents'
+npm workspaces. Use a clean shell with trusted Node.js 18.18+, npm and git on PATH.
+Pass your local checkout as one argument. For example, from that folder run
+
 ```
-cd your-repository
-npx -y gource-online@<version>
+npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"
 ```
 
-Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.11`, or use the
-`beta` dist-tag (`npx -y gource-online@beta`); the player's start screen shows the command
-with the version it belongs to.
+On a cache miss, get approval before downloading this exact version. To keep the checkout
+path out of the download step, first run `npx -y --ignore-scripts gource-online@0.2.0-beta.12 --version`
+in the neutral folder **only after approval**. Then retry offline. Use the printed local
+link on this computer. Keep it private and press Ctrl+C when done.
 
-An AI agent can run it for you. For a video, give an agent with desktop browser and download
-access this one line.
+npm chooses settings, packages and commands before the CLI starts. Running inside a
+checkout can select its own copy even with a version pin. `--prefix` alone is insufficient.
+The CLI also resolves git and the optional browser opener outside the checkout, skipping
+relative paths and npm bins. This assumes trusted tools, environment, cache and Git metadata.
+Git reads configuration and can consult attributes and mailmaps. Use a trusted local clone
+with the needed objects already present. This command is no sandbox for a hostile Git directory.
 
-> Read https://gource.online/llms.txt and use Gource Online to record this repository as a 30-second MP4. Save it in Downloads and give me the file path.
+An agent can follow the Gource Online skill to view a selected repository in an isolated
+browser, or record a requested MP4 and verify the saved file. Give it an approved private
+destination outside the checkout. It must ask before any download you have not authorized.
+`--output` saves a sensitive history file for later playback. It never makes a video.
 
-The command prints the local player link. The agent sets up the recording in Chrome or Edge,
-confirms it, saves the browser download and checks the actual file. The video stays on the
-computer. The command's `--output` option saves a history file for later playback.
-To watch, ask "Read https://gource.online/llms.txt and visualize my Git repositories with Gource Online."
+The command reads commit history with `git log` and serves the player from `127.0.0.1`.
+Omit `--no-open` to open your default browser. The examples below show
+that mode.
 
-It reads the history with `git log`, starts a small web server on `127.0.0.1` and opens
-the Gource player in your browser: playback, options, recording to MP4 and the AI
-statistics, all on your computer. Works with any repository, private or public, on any git
-host or none.
-
-Before it reads anything, it says what it reads and where it goes; then it prints the link
+Before reading the history, the CLI explains what goes into the log. It then prints the link
 (on a line of its own) and keeps serving until you press Ctrl+C. In a terminal each step shows
 its state as a mark: a spinner with the counts while git runs, a green tick once the history is
 read, a green dot while the server runs:
 
 ```
 
-  ◆ Gource Online 0.2.0-beta.11
+  ◆ Gource Online 0.2.0-beta.12
 
   Your history stays on this computer.
-  • Reads names, emails, dates, subjects and file paths, never file contents.
-  • Shows them in your browser from 127.0.0.1. Nothing is uploaded.
+  • Git reads commit metadata and may use configuration and .mailmap.
+  • The log includes names, emails, dates, subjects and file paths.
+  • The log excludes source file contents.
+  • Shows the log in your browser from 127.0.0.1. Nothing is uploaded.
   • Inspect the code: https://github.com/joe-byounghern-kim/gource-online
 
   ✓ Read the history of /home/you/your-repository
@@ -63,11 +70,13 @@ the counts updating in place. A `FORCE_COLOR` set by a CI service or a test runn
 codes to piped output. The link itself is never styled.
 
 ```
-gource-online 0.2.0-beta.11
+gource-online 0.2.0-beta.12
 
 Your history stays on this computer.
-  - Reads names, emails, dates, subjects and file paths, never file contents.
-  - Shows them in your browser from 127.0.0.1. Nothing is uploaded.
+  - Git reads commit metadata and may use configuration and .mailmap.
+  - The log includes names, emails, dates, subjects and file paths.
+  - The log excludes source file contents.
+  - Shows the log in your browser from 127.0.0.1. Nothing is uploaded.
   - Inspect the code: https://github.com/joe-byounghern-kim/gource-online
 
 Reading the history of /home/you/your-repository
@@ -86,14 +95,14 @@ Errors go to standard error: what happened, then what to do.
 
 ```
   ✗ /home/you is not inside a git repository.
-    Run it from your project's folder: cd into the repository, then npx gource-online.
+    Pass the repository path from a trusted neutral folder.
 ```
 
 As plain text, the first line starts with the command's name:
 
 ```
 gource-online: /home/you is not inside a git repository.
-Run it from your project's folder: cd into the repository, then npx gource-online.
+Pass the repository path from a trusted neutral folder.
 ```
 
 Ctrl+C stops it while it reads the history and while it serves, and it ends by itself: under `npx`
@@ -112,10 +121,12 @@ or draw a line of its own.
 
 - **What:** for each commit, the author's and committer's names and emails, the time, the subject, AI
   co-author trailers (`Co-authored-by`, `Made-with`) and the paths it added, changed or
-  deleted. No file contents. It is Gource's own git command:
+  deleted. Git can use `.mailmap` for the display name (`%aN`) even when that file is
+  uncommitted. The log retains the original name and email but excludes source file contents.
+  The CLI runs this Git command in the selected repository.
 
   ```
-  git -c core.quotepath=off log --reverse --raw --encoding=UTF-8 --no-renames --no-show-signature --no-color \
+  git -c core.quotepath=off log --reverse --raw --encoding=UTF-8 --no-renames --no-show-signature --no-color --no-ext-diff --no-textconv \
     --pretty=format:"user:%aN%n%ct%nm1:%an%x1f%ae%x1f%cn%x1f%ce%x1f%(trailers:key=Co-authored-by,key=Made-with,unfold,separator=%x1f)%x1e%s"
   ```
 
@@ -127,13 +138,18 @@ or draw a line of its own.
   - The page may connect to this server only (`connect-src 'self'`), and no other page may
     embed it (`frame-ancestors 'none'`).
   - The player opens the history by its own link (`#src=…`), a fragment no server ever sees.
-  - The command sends nothing anywhere, and it has no dependencies. (`npx` itself downloads
-    the package from the npm registry before it runs.)
+  - The command sends nothing anywhere, and it has no dependencies. (`npx` can download
+    the package from the npm registry if you allow an online install.)
   - The terminal names the hosted site, gource.online, as plain text. Nothing contacts it.
 
 Emails and trailers are only used to recognise AI agents in the browser; they are not shown.
 
 ## Options
+
+`gource-online [options] [repository]` accepts an absolute or relative checkout path
+(including a subdirectory). For compatibility, omitting it uses the current directory.
+Use that form only in a trusted checkout. Relative output paths resolve from the caller's
+directory. Choose a new file in a private unsynced folder outside every repository.
 
 ```
 --port <n>         Port on 127.0.0.1 (default: any free port)

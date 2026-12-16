@@ -21,8 +21,27 @@ concurrency:
 # Runners are ephemeral, so saving the Rust cache cost every PR job up to a
 # minute and a half. Only pushes save it; pull requests restore the base
 # branch's cache.
+# On a pull request, `changes` (GitHub-hosted, seconds) skips every job when the pull
+# request changes only documents that no code names (scripts/ci-changes.mjs). Pushes
+# and manual runs always run everything. web-mvp requires no checks, so skipped jobs
+# block nothing.
 jobs:
+  changes:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # the pull request's merge commit and its parents
+          fetch-depth: 2
+      - id: changes
+        run: node scripts/ci-changes.mjs
   rust:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON((github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && (vars.AZURE_RUNNER || vars.CI_RUNNER) || '"ubuntu-latest"') }}
     timeout-minutes: 60
     steps:
@@ -53,6 +72,8 @@ jobs:
 
   # The workspace tests take about three minutes, so they run beside the lints.
   rust-test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON((github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && (vars.AZURE_RUNNER || vars.CI_RUNNER) || '"ubuntu-latest"') }}
     timeout-minutes: 60
     steps:
@@ -80,6 +101,8 @@ jobs:
   # The E2E suite is split across two shards that run in parallel; shard 1
   # also runs the checks that need no browser.
   web:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON((github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && (vars.AZURE_RUNNER || vars.CI_RUNNER) || '"ubuntu-latest"') }}
     timeout-minutes: 60
     strategy:

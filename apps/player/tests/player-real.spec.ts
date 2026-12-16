@@ -8,7 +8,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { embed, expectState, fragment, gotTypes, handOver, startOrigins, type Origins } from './servers';
+import { embed, expectState, fragment, gotEvents, gotTypes, handOver, openPlayer, startOrigins, type Origins } from './servers';
 
 const WASM = fileURLToPath(new URL('../../../packages/viewer/src/wasm/gource_web_bg.wasm', import.meta.url));
 
@@ -69,6 +69,121 @@ async function openFixed(page: Page, fragmentText: string) {
   await expect(page.locator('main[data-screen="viewer"]')).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => page.evaluate(() => window.__gource!.status().seekable), { timeout: 30_000 }).toBe(true);
 }
+
+test('completion at pagehide comes from live ticks, including a final pass between UI polls', async ({ page }) => {
+  for (const kind of ['stopped', 'seek', 'played'] as const) {
+    await page.goto(`${o.sender}/page.html`);
+    const hash = fragment({ src: `${o.logs}/pass.log`, 'o.seconds-per-day': '2' });
+    const opened = await openPlayer(page, `${o.player}/?fixed-dt=0.0166667${hash}`);
+    await expect.poll(() => opened.evaluate(() => window.__gource?.status().seekable)).toBe(true);
+    await opened.evaluate((kind) => {
+      const engine = window.__gource!;
+      if (kind === 'seek') engine.app.seek(1);
+      engine.step(kind === 'stopped' ? 1 : 60);
+      // End in the very same JS task, before status polling can run.
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    }, kind);
+    await expect.poll(async () => (await gotEvents(page)).map(e => e.event))
+      .toEqual(['log_opened', 'playback_started', 'playback_ended']);
+    expect((await gotEvents(page))[2]?.props).toEqual({ watched_s: expect.any(Number), completed: kind === 'played' });
+    await opened.close();
+  }
+});
+
+test('loop, restart and seek to zero keep both inclusive date boundaries', async ({ page }) => {
+  // The three commits are at 00:00, 01:00 and 02:00. Only Bob's file belongs in this range.
+  const at = '2024-01-01T01:00:00Z';
+  await openFixed(page, fragment({ src: `${o.logs}/pass.log`, 'o.start-date': at, 'o.stop-date': at, 'o.loop': 'true' }));
+  const passes = await page.evaluate(() => {
+    const engine = window.__gource!;
+    const snapshot = () => {
+      const { files, completed_passes } = engine.status();
+      return [files, completed_passes];
+    };
+    engine.step(1);
+    const first = snapshot();
+    for (let i = 0; i < 100 && engine.status().completed_passes === 1; i++) engine.step(30);
+    const second = snapshot();
+    engine.app.restart();
+    engine.step(1);
+    const restarted = snapshot();
+    engine.app.seek(0);
+    engine.step(1);
+    return [first, second, restarted, snapshot()];
+  });
+  expect(passes).toEqual([[1, 1], [1, 2], [1, 3], [1, 4]]);
+});
+
+test('an out-of-order commit cut off by stop-date prevents completion at pagehide', async ({ page }) => {
+  const log = [1, 2, 4, 3].map(day => `${1704067200 + (day - 1) * 86400}|User|A|/file${day}\n`).join('');
+  await page.context().route('**/dates.log', route => route.fulfill({ contentType: 'text/plain', body: log }));
+  await page.goto(`${o.sender}/page.html`);
+  const hash = fragment({
+    src: `${o.logs}/dates.log`, 'o.start-date': '2024-01-02T00:00:00Z', 'o.stop-date': '2024-01-03T23:59:59Z',
+  });
+  const opened = await openPlayer(page, `${o.player}/?fixed-dt=0.0166667${hash}`);
+  await expect.poll(() => opened.evaluate(() => window.__gource?.status().seekable)).toBe(true);
+  const status = await opened.evaluate(() => {
+    const engine = window.__gource!;
+    engine.step(60);
+    const status = engine.status();
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    return status;
+  });
+  expect(status).toMatchObject({ files: 1, commits_played: 3, commits_loaded: 4, finished: true });
+  await expect.poll(async () => (await gotEvents(page)).map(e => e.event))
+    .toEqual(['log_opened', 'playback_started', 'playback_ended']);
+  expect((await gotEvents(page))[2]?.props).toEqual({ watched_s: expect.any(Number), completed: false });
+  await opened.close();
+});
+
+test('only a visible recording dialog covers a live pass, including a failed load and retry', async ({ page }) => {
+  test.setTimeout(120_000);
+  for (const mode of ['module failure', 'retry', 'slow open', 'covered'] as const) {
+    await page.goto(`${o.sender}/page.html`);
+    const hash = fragment({ src: `${o.logs}/pass.log`, 'o.seconds-per-day': '2' });
+    const opened = await openPlayer(page, `${o.player}/?fixed-dt=0.0166667${hash}`);
+    await expect.poll(() => opened.evaluate(() => window.__gource?.status().seekable)).toBe(true);
+    const step = (ticks: number) => opened.evaluate(n => {
+      window.__gource!.step(n);
+      return window.__gource!.status();
+    }, ticks);
+    expect(await step(1)).toMatchObject({ commits_played: 1, commits_loaded: 3, completed_passes: 0 });
+    const asset = mode === 'module failure' ? /\/dialog-[^/]+\.js$/ : /gource_web_record.*\.wasm$/;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await opened.route(asset, async route => {
+      await gate;
+      if (mode === 'module failure' || mode === 'retry') await route.fulfill({ status: 503, body: 'unavailable' });
+      else await route.continue();
+    }, { times: 1 });
+    const dialog = opened.getByRole('dialog', { name: 'Record video' });
+    try {
+      await Promise.all([opened.waitForRequest(asset), opened.locator('.record-btn').click()]);
+      await expect(dialog).toBeHidden();
+      if (mode !== 'covered') expect(await step(60)).toMatchObject({ commits_played: 3, completed_passes: 1 });
+    } finally {
+      release();
+    }
+    if (mode === 'module failure' || mode === 'retry') {
+      const alert = opened.locator('.record-load-error');
+      await expect(alert).toBeVisible();
+      await expect(dialog).toBeHidden();
+      if (mode === 'retry') await alert.getByRole('button', { name: 'Try again' }).click();
+    }
+    if (mode !== 'module failure') {
+      await expect(dialog).toBeVisible({ timeout: 30_000 });
+      if (mode === 'covered') expect((await step(60)).completed_passes).toBe(1);
+      await opened.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+    await opened.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    await expect.poll(async () => (await gotEvents(page)).map(e => e.event))
+      .toEqual(['log_opened', 'playback_started', 'playback_ended']);
+    expect.soft((await gotEvents(page))[2]?.props?.completed, mode).toBe(mode !== 'covered');
+    await opened.close();
+  }
+});
 
 test('no-eyewear takes the eyewear slot: the default AI shades give way and nothing is drawn there', async ({ page }) => {
   const log = ['1790000000|jane|A|/src/a.rs||ai=co:claude', '1790000000|jane|A|/src/b.rs||ai=co:claude',

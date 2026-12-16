@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use super::Simulation;
+use super::{PlaybackPass, Simulation};
 use crate::events::{ChangeKind, EventLog, FileChange, PrPayload, StrId};
 use crate::pace::Timeline;
 use crate::tree::FileId;
@@ -108,6 +108,18 @@ impl Simulation {
         };
         if self.timeline_key != Some(key) {
             let commits = self.played_commits(log);
+            // Gource stops at the first visible commit past stop-date. The
+            // log may be out of order, so check the suffix once per timeline
+            // before treating its last play as the end of the selection.
+            self.timeline_clipped = key.stop != 0
+                && commits.last().is_some_and(|&(last, _)| {
+                    (last + 1..key.commits).any(|i| {
+                        let time = log.commit(i).timestamp;
+                        (key.start == 0 || time >= key.start)
+                            && time <= key.stop
+                            && self.visible_commit(log, i)
+                    })
+                });
             self.timeline = Timeline::new(
                 commits,
                 1.0 / f64::from(key.days_per_second).max(1e-9),
@@ -155,6 +167,11 @@ impl Simulation {
         let cursor = timeline.plays()[next].commit as usize;
         let last = timeline.plays()[next.saturating_sub(1)].time;
 
+        self.playback_pass = if fraction <= 0.0 {
+            PlaybackPass::Waiting
+        } else {
+            PlaybackPass::Skipped
+        };
         self.pending_start_position = false;
         self.stop_position_reached = false;
         self.app_finished = false;

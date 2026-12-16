@@ -108,7 +108,9 @@ test('the player’s events carry only their own properties, each a fixed word, 
   const accepted = [
     { event: 'log_opened', props: {} },
     ...['url', 'message', 'file'].flatMap((source) => SIZE_CLASSES.map((log_size) => ({ event: 'log_opened', props: { source, log_size, commits: 1200 } }))),
-    { event: 'playback_ended', props: { watched_s: 0 } },
+    { event: 'playback_ended', props: { watched_s: 0 } }, // Older sender
+    { event: 'playback_ended', props: { watched_s: 1, completed: true } },
+    { event: 'playback_ended', props: { watched_s: 2, completed: false } },
     { event: 'recording_started', props: { resolution: '1920x1080', fps: 60, duration_s: 30 } },
     { event: 'recording_finished', props: { resolution: '1080x1920', fps: 30, duration_s: 15, branding: true } },
     { event: 'recording_finished', props: { resolution: '1080x1080', fps: 60, branding: false } },
@@ -120,7 +122,7 @@ test('the player’s events carry only their own properties, each a fixed word, 
   const failed = { ...envelope, type: 'event', event: 'recording_failed', props: { reason: 'internal' } };
   for (const data of [
     // Only the player's events: never an analysis, a page view or the page's other events.
-    { ...envelope, type: 'event', event: 'analysis_started', props: { host: 'github.com', repo: 'acme/secret' } },
+    { ...envelope, type: 'event', event: 'analysis_started', props: { host: 'github.com' } },
     { ...envelope, type: 'event', event: 'page_view', props: {} },
     { ...envelope, type: 'event', event: 'client_error', props: { kind: 'unhandled' } },
     { ...event, event: 'file_name' },
@@ -138,6 +140,8 @@ test('the player’s events carry only their own properties, each a fixed word, 
     { ...failed, props: { reason: 22 } },
     { ...failed, props: { resolution: '1920x1080 ' } },
     { ...failed, props: { resolution: '0x0' } },
+    ...[1, 0, 'true', null, {}, []].map(completed => ({ ...event, event: 'playback_ended', props: { completed } })),
+    { ...event, event: 'playback_started', props: { completed: true } },
     // `branding` is a boolean, and only `recording_finished` has it.
     { ...envelope, type: 'event', event: 'recording_finished', props: { branding: 'on' } },
     { ...envelope, type: 'event', event: 'recording_finished', props: { branding: 1 } },

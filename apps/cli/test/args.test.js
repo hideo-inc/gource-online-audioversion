@@ -19,6 +19,7 @@ test('options', () => {
     open: true,
     output: 'history.gitlog',
   });
+  assert.equal(parseOptions(['--', '-repo']).repository, '-repo');
   assert.equal(parseOptions(['-h']).action, 'help');
   assert.equal(parseOptions(['--version']).action, 'version');
 });
@@ -32,7 +33,7 @@ test('mistakes are usage errors', () => {
     ['--output', ''],
     ['--output'],
     ['--frobnicate'],
-    ['some/folder'],
+    ['a', 'b'], [''], ['  '],
   ]) {
     assert.throws(() => parseOptions(argv), UsageError, argv.join(' '));
   }

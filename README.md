@@ -43,20 +43,38 @@ https://gource.online/github/<owner>/<repo>
 https://gource.online/gitlab/<group>/<project>
 ```
 
-Add `branch`, `since`, `until` (YYYY-MM-DD) or `path` to focus on part of it, for example
-`https://gource.online/github/acaudwell/Gource?since=2015-01-01&path=src`.
+To watch a particular period, pick dates or a preset in your browser, check the time
+zone and choose **Watch in the player**. Use **Copy link** on the result to share the
+period. The service reads the public history without sign-in and may analyse it again
+when you return. Optional `branch` and repository-relative `path` narrow the source.
+
+For a direct link, replace OWNER and REPO. This example selects 6 October 2024 in Melbourne,
+a 23-hour day. The query dates `since` and `until` cover the UTC days needed to load it.
+The fragment after `#` selects the exact inclusive instants and the original time zone.
+
+```
+https://gource.online/github/OWNER/REPO?since=2024-10-05&until=2024-10-06#start-date=2024-10-05T14%3A00%3A00Z&stop-date=2024-10-06T12%3A59%3A59Z&tz=Australia%2FMelbourne
+```
+
+Without the fragment you get the full UTC collection range. Dates may display differently
+in another local time zone. An agent adds `via=agent` on first entry. See the
+[agent guide](skills/gource-online/SKILL.md#public-project) for date conversion and checks.
 
 ### Your own repository (private too)
 
-Inside any git checkout:
+From a **trusted neutral folder** outside all projects and npm workspaces, with a trusted
+PATH, git and Node.js 18.18+, pass the checkout as a quoted argument.
 
 ```bash
-npx -y gource-online@beta
+npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"
 ```
 
-It reads the history with `git log`, serves it from `127.0.0.1` and opens the player.
-**Nothing is uploaded.** It reads names, emails, dates, commit subjects, co-author trailers and file paths,
-never file contents. Needs git and Node.js 18.18+.
+Open the private loopback link locally and press Ctrl+C when done. On a cache miss, ask
+before downloading the pinned package. See [CLI usage and trust assumptions](apps/cli/README.md).
+Starting npm in a checkout can run a project package or use its npm settings.
+**Nothing is uploaded by the CLI.** The history contains commit metadata, including
+names, emails, subjects and changed paths. Git can read configuration and `.mailmap`.
+The log excludes source file contents. Keep the link and history private.
 
 ### Just a log file
 
@@ -76,15 +94,12 @@ It's read in your browser.
 
 ## Let your coding agent do it
 
-Install the [skill](skills/gource-online/SKILL.md), then ask your agent to *"show this repository in Gource Online"*,
-or *"record this project with Gource Online and download the MP4"*:
-
-```bash
-npx skills add joe-byounghern-kim/gource-online
-```
-
-It picks the right route by itself (local command for a checkout, a link for a public repo).
-Without the skill, an agent with a desktop browser can follow [gource.online/llms.txt](https://gource.online/llms.txt).
+Use the [Gource Online skill](skills/gource-online/SKILL.md) from the same release as the CLI.
+Ask your agent to *"show this repository in Gource Online"* or *"record this project as a
+30-second MP4 and verify the file"*. Choose local history or a named public project and
+approve the destination for video. The agent uses an isolated browser when permitted.
+It reports the period, verified commit count, partial results and any difference between
+requested and saved duration. Local links stay out of chat.
 
 ## Good for
 
@@ -141,7 +156,7 @@ unchanged as the reference, and the port lives beside it.
 | `crates/gource-mux` | MP4 writer for the recorder | New |
 | `packages/viewer` | `<gource-viewer>` | New; its option list follows `gource_settings.cpp` |
 | `apps/player` | The player: playback, options, recording, AI statistics | New |
-| `apps/cli` | `npx gource-online` | New; it runs Gource's own git command |
+| `apps/cli` | Local command | New; it runs Gource's own git command |
 | `packages/protocol` | The shared contract (MIT) | New; it pins the git command of `formats/git.cpp` |
 
 [`crates/README.md`](crates/README.md) and each crate's README map the port file by file to the C++

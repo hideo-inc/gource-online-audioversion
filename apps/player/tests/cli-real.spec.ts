@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // `npx gource-online` end to end: the package built by
-// scripts/build-cli.sh --pack, run with npx in a subfolder of a fresh
+// scripts/build-cli.sh --pack, run with offline npx outside a fresh
 // repository, its link (the player's own, #src=…) opened in Chrome with the
 // real wasm engine. Every request must stay on the command's own 127.0.0.1
 // origin. Skipped unless
@@ -133,8 +133,10 @@ test('npx gource-online plays and records the checkout in the real engine, on it
   test.setTimeout(240_000);
   const repo = makeRepo();
   // Its own process group, so Ctrl+C reaches npx and the command together, as in a terminal.
-  const child = spawn('npx', ['-y', `--package=${packedPackage()}`, 'gource-online', '--no-open'], {
-    cwd: join(repo, 'src', 'ui'),
+  const cwd = mkdtempSync(join(tmpdir(), 'gource-neutral-'));
+  const child = spawn('npx', ['--offline', '-y', `--package=${packedPackage()}`, 'gource-online', '--no-open', join(repo, 'src', 'ui')], {
+    cwd,
+    env: { PATH: process.env.PATH, HOME: cwd, npm_config_cache: join(cwd, 'cache'), npm_config_update_notifier: 'false' },
     detached: true,
   });
   const output = { text: '' };

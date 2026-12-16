@@ -201,6 +201,16 @@ struct KeyEntry {
 /// entries at its next 1 s recalculation, so Gource has erased it by then.
 const KEY_ENTRY_LINGER: f32 = 2.0;
 
+/// Only ordinary playback consumes a pass. A seek reconstructs a prefix,
+/// which the regular progress counters also include.
+#[derive(Copy, Clone, Debug)]
+enum PlaybackPass {
+    Waiting,
+    Played(usize),
+    Skipped,
+    Counted,
+}
+
 /// `MouseCursor` plus the SDL mouse state Gource polls.
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct Cursor {
@@ -325,6 +335,7 @@ pub struct Simulation {
     idle_time: f32,
     tag_seq: i32,
     commit_seq: i32,
+    playback_pass: PlaybackPass,
     display_date: String,
 
     // --- camera and input ---
@@ -402,6 +413,8 @@ pub struct Simulation {
     // --- seeking (sim/seek.rs) ---
     timeline: Timeline,
     timeline_key: Option<seek::TimelineKey>,
+    /// The stop-date cut off a later, visible commit in the selected period.
+    timeline_clipped: bool,
     /// Layout ticks owed since the last seek.
     settle_ticks: u32,
 }
@@ -459,6 +472,7 @@ impl Simulation {
             idle_time: 0.0,
             tag_seq: 1,
             commit_seq: 1,
+            playback_pass: PlaybackPass::Waiting,
             display_date: String::new(),
             track_users: false,
             camera_focus: String::new(),
@@ -514,6 +528,7 @@ impl Simulation {
             spare_textbox_lines: Vec::with_capacity(2),
             timeline: Timeline::default(),
             timeline_key: None,
+            timeline_clipped: false,
             settle_ticks: 0,
             settings,
         };
@@ -938,6 +953,24 @@ impl Simulation {
         settings
     }
 
+    /// Report once when a pass plays the selected timeline through its last
+    /// visible commit. EOF may arrive after that commit. Timeouts, an empty
+    /// selection and a seek's synthetic prefix cannot supply that evidence.
+    pub fn take_completed_pass(&mut self, log: &EventLog) -> bool {
+        let PlaybackPass::Played(index) = self.playback_pass else {
+            return false;
+        };
+        if !log.is_complete() || self.pending_start_position {
+            return false;
+        }
+        let last = self.timeline(log).plays().last().map(|p| p.commit as usize);
+        if last == Some(index) && !self.timeline_clipped {
+            self.playback_pass = PlaybackPass::Counted;
+            return true;
+        }
+        false
+    }
+
     /// [`SimStatus::finished`] without building a status.
     pub fn finished(&self, log: &EventLog) -> bool {
         self.is_finished(log)
@@ -1149,22 +1182,25 @@ impl Simulation {
             return;
         }
 
-        // end pause
-        if self.paused {
-            self.paused = false;
-        }
-
-        self.pending_start_position = false;
-        self.stop_position_reached = false;
-        self.app_finished = false;
-
-        self.reset();
-
+        self.rewind();
         self.cursor = log.index_at_fraction(fraction);
         if log.has_pr() {
             self.fold_pr_prefix(log, self.cursor);
         }
         self.count_prefix(log);
+    }
+
+    /// Start another pass without carrying over the previous stop or end-of-log settings.
+    fn rewind(&mut self) {
+        self.paused = false;
+        self.pending_start_position = false;
+        self.stop_position_reached = false;
+        self.app_finished = false;
+        if let Some(t) = self.base_file_idle_time.take() {
+            self.settings.file_idle_time = t;
+        }
+        self.reset();
+        self.cursor = 0;
     }
 
     /// Count the commits before the cursor as played.
@@ -1245,6 +1281,7 @@ impl Simulation {
         self.subseconds = 0.0;
         self.tag_seq = 1;
         self.commit_seq = 1;
+        self.playback_pass = PlaybackPass::Waiting;
 
         let seed = self.settings.hash_seed as u64;
         self.user_force_rng.rewind(seed, USER_FORCE_RNG_KEY);
@@ -1368,7 +1405,10 @@ impl Simulation {
             && log.is_complete()
             && self.idle_time >= self.settings.loop_delay_seconds
         {
-            self.seek_to(log, 0.0);
+            // Reapply the first pass's start-date, PR context and optional
+            // start-position. Byte zero need not be in the selected period.
+            self.rewind();
+            self.try_init(log);
             self.read_log(log);
         }
 
@@ -1578,6 +1618,12 @@ impl Simulation {
         let commit = log.commit(index);
         let visible = self.visible_commit(log, index);
         if visible {
+            if matches!(
+                self.playback_pass,
+                PlaybackPass::Waiting | PlaybackPass::Played(_)
+            ) {
+                self.playback_pass = PlaybackPass::Played(index);
+            }
             self.note_set(log, commit.attrs);
             self.count_played(commit.attrs);
         }

@@ -21,6 +21,7 @@ pub struct EngineStatus {
     pub seekable: bool,
     pub paused: bool,
     pub finished: bool,
+    pub completed_passes: u32,
     pub commits_loaded: usize,
     pub commits_played: usize,
     pub files: usize,
@@ -89,6 +90,7 @@ impl EngineStatus {
             out.push_str(if v { "true" } else { "false" });
         }
         for (name, v) in [
+            ("completed_passes", f64::from(self.completed_passes)),
             ("commits_loaded", self.commits_loaded as f64),
             ("commits_played", self.commits_played as f64),
             ("files", self.files as f64),
@@ -170,6 +172,7 @@ mod tests {
         for field in [
             "paused",
             "finished",
+            "completed_passes",
             "commits_loaded",
             "commits_played",
             "files",

@@ -401,6 +401,7 @@ export class RecordDialog {
     }
     this.opener = document.activeElement;
     this.factory = await loadRecordFactory(this.host.mock);
+    if (this.disposed) return;
     this.form = this.initialForm(params);
     // The form starts from the live view again: a style or preset chosen last time is not in it.
     this.chosenStyle = '';
@@ -424,7 +425,9 @@ export class RecordDialog {
     this.starting = false;
     this.result = null;
     this.runError = null;
+    // Playback stays visible until both the dialog and the recorder have loaded.
     this.el.hidden = false;
+    this.host.dialogChanged?.(true);
     this.showConfig();
     this.panel.focus();
     this.schedulePlan(0, true);
@@ -474,6 +477,7 @@ export class RecordDialog {
     this.outputUrl = '';
     this.finishedBlob = null;
     this.el.hidden = true;
+    this.host.dialogChanged?.(false);
     this.body.replaceChildren(...kids());
     this.foot.replaceChildren(...kids());
     this.screen = 'config';

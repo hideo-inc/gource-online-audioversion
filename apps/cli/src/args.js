@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// Command-line options. The command takes no arguments: it always reads the
-// repository of the current folder.
+// One optional repository path. npm should start outside the checkout.
 
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+
+export function version() {
+  return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+}
 
 /** Where the command's source can be read: the public repository (package.json `repository`). */
 export const SOURCE = 'https://github.com/joe-byounghern-kim/gource-online';
@@ -14,11 +18,12 @@ export const SOURCE = 'https://github.com/joe-byounghern-kim/gource-online';
  * @param {(s: string) => string} [bold]
  */
 export function usage(bold = (s) => s) {
-  return `${bold('Usage:')} npx gource-online [options]
+  return `${bold('Usage:')} gource-online [options] [repository]
 
-Plays your git repository's history in the browser. Run it anywhere inside
-the repository: it reads the history with git, serves Gource from 127.0.0.1
-and opens it in your browser. Nothing is uploaded.
+From a trusted neutral folder outside all projects, pass the checkout path.
+Use a trusted PATH. npm can select local packages and settings before startup.
+Omit the path only for a trusted current checkout. Serves on 127.0.0.1.
+Nothing is uploaded.
 
 ${bold('Options:')}
   --port <n>         Port on 127.0.0.1 (default: any free port)
@@ -29,11 +34,11 @@ ${bold('Options:')}
   -v, --version      Show the version
 
 ${bold('Examples:')}
-  npx gource-online                   Play this repository's history
-  npx gource-online --port 8080       Serve it on a port you choose
-  npx gource-online --no-open         Print the link, open no browser
-  npx gource-online --output history.gitlog
-                                      Save the history to play it later
+  npx --offline -y gource-online@${version()} --no-open "/path/to/my repo"
+  gource-online --port 8080 ../project
+  gource-online --output history.gitlog ../project
+
+Ask before any download. Relative output uses the caller's folder.
 
 Source (GPL-3.0-or-later): ${SOURCE}
 `;
@@ -47,6 +52,7 @@ export const USAGE = usage();
  * @property {number} port
  * @property {boolean} open
  * @property {string | null} output
+ * @property {string} [repository]
  */
 
 export class UsageError extends Error {
@@ -82,10 +88,8 @@ export function parseOptions(argv) {
   const { values, positionals } = parsed;
   if (values.help) return { action: 'help', port: 0, open: true, output: null };
   if (values.version) return { action: 'version', port: 0, open: true, output: null };
-  if (positionals.length > 0) {
-    throw new UsageError(
-      `Unexpected argument "${positionals[0]}".\nThe command takes no folder: cd into the repository and run it there.`,
-    );
+  if (positionals.length > 1 || positionals[0]?.trim() === '') {
+    throw new UsageError('Pass at most one nonempty repository path.');
   }
   let port = 0;
   if (values.port !== undefined) {
@@ -97,7 +101,7 @@ export function parseOptions(argv) {
   if (values.output !== undefined && values.output.trim() === '') {
     throw new UsageError('--output needs a file name, such as --output history.gitlog.');
   }
-  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null };
+  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null, ...(positionals.length ? { repository: positionals[0] } : {}) };
 }
 
 /**

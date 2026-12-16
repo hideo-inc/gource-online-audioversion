@@ -6,6 +6,22 @@ import { ANALYTICS_EVENTS, sanitizeBatch, sizeBucket, viewportBucket } from '../
 
 const ID = '3b241101-e2bb-4255-8caf-4136c566a962';
 
+test('analysis_started strips legacy repo on every deployment and keeps the code host and flags', () => {
+  const props = { host: 'github.com', opt_branch: true, opt_dates: true, opt_path: false, opt_pull_requests: true };
+  const event = { event: 'analysis_started', ts: 1, props };
+  expect(sanitizeBatch({ id: ID, events: [event, { ...event, props: { ...props, repo: 'acme/demo' } }] }))
+    .toEqual({ id: ID, events: [event, event] });
+  expect(ANALYTICS_EVENTS.analysis_started).not.toHaveProperty('repo');
+});
+
+test('playback_ended keeps only boolean completion including false', () => {
+  const events = [true, false, 1, 'false', null].map(completed => ({ event: 'playback_ended', ts: 1, props: { watched_s: 2, completed } }));
+  expect(sanitizeBatch({ id: ID, events })?.events.map(e => e.props)).toEqual([
+    { watched_s: 2, completed: true }, { watched_s: 2, completed: false },
+    { watched_s: 2 }, { watched_s: 2 }, { watched_s: 2 },
+  ]);
+});
+
 test('a valid batch passes unchanged', () => {
   const batch = {
     id: ID,

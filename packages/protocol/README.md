@@ -1,7 +1,13 @@
 # @gource-online/protocol
 
 The shared contract of [Gource Online](https://github.com/joe-byounghern-kim/gource-online),
-MIT-licensed so any client or service can use it:
+MIT-licensed for use by any client or service.
+
+**Analytics change in 0.2.0-beta.12.** Remove `repo` from `analysis_started` producers.
+`sanitizeBatch` discards the field from older senders while preserving the code host (`host`)
+and analysis option flags. The player cannot relay analysis events.
+
+## API
 
 - `parseRepoUrl`, `validateBranch`, `validateDate`, `validateSubdir`: which repository URLs and
   analysis options a clone service accepts, with the test vectors in `vectors/repo-urls.json`;

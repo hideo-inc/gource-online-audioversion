@@ -109,6 +109,8 @@ export interface EngineStatus {
   seekable: boolean;
   paused: boolean;
   finished: boolean;
+  /** Full live passes over the selected range since begin_log (absent on older engines). */
+  completed_passes?: number;
   commits_loaded: number;
   commits_played: number;
   files: number;
